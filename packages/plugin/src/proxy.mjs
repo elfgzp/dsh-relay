@@ -211,7 +211,7 @@ function loopbackHeaders(headers, upstream) {
 // ---------- 浏览器会话握手（launch token） ----------
 
 const DSH_AUTH_COOKIE_PREFIX = 'dsh-auth-';
-const HANDSHAKE_LIMIT = 3;
+const HANDSHAKE_LIMIT = 8;
 const HANDSHAKE_WINDOW_MS = 60_000;
 
 function createHandshakeTracker() {
@@ -229,6 +229,16 @@ function createHandshakeTracker() {
 
 function hasDshAuthCookie(cookieHeader) {
   return String(cookieHeader ?? '').includes(DSH_AUTH_COOKIE_PREFIX);
+}
+
+/** 剥掉 dsh-auth-* cookie（DSH 重启后旧 cookie 全部失效，保留只会让 DSH 拒绝新 token）。 */
+export function stripDshAuthCookies(cookieHeader) {
+  const kept = String(cookieHeader ?? '')
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter((p) => !p.startsWith(DSH_AUTH_COOKIE_PREFIX));
+  return kept.join('; ');
 }
 
 /** GET / 时补 launch token（已有 cookie 或超限则不补）。返回改写后的路径。 */
@@ -391,64 +401,90 @@ export function createRelayProxy({
 
     // 会话握手：GET / 且无 dsh-auth cookie → 注入 launch token
     const cleanPath = req.url;
-    const upstreamPath = withLaunchToken(cleanPath, req, launchToken, handshake);
-    const didInject = upstreamPath !== cleanPath;
-    if (!didInject && hasDshAuthCookie(req.headers.cookie)) handshake.clear(clientIp(req));
+    const initialHeaders = loopbackHeaders({ ...req.headers }, upstream);
+    // 无 cookie → 照旧直接注入；有 cookie → 先透传（可能是上个 DSH 进程留下的失效
+    // cookie，有效期 30 天而 token 每次重启都换），上游 401 时剥旧 cookie + 注入新
+    // token 重试一次——手机端无感自愈，不必手动清 cookie。
+    const hasAuthCookie = hasDshAuthCookie(req.headers.cookie);
+    const initialPath = hasAuthCookie
+      ? cleanPath
+      : withLaunchToken(cleanPath, req, launchToken, handshake);
+    const canSelfHeal = (req.method === 'GET' || req.method === 'HEAD') && hasAuthCookie;
 
-    const headers = loopbackHeaders({ ...req.headers }, upstream);
-    const proxyReq = httpRequest(
-      { host: upstream.host, port: upstream.port, method: req.method, path: upstreamPath, headers, agent: false },
-      (proxyRes) => {
-        const contentType = String(proxyRes.headers['content-type'] ?? '');
-        // Safari 不保存 http://IP 源上 3xx 的 cookie：把注入后的 303 改成 200 过渡页
-        if (didInject && proxyRes.statusCode === 303 && isHtmlRequest(req)) {
-          const out = { ...proxyRes.headers };
-          delete out['content-length'];
-          delete out['transfer-encoding'];
-          delete out['location'];
-          const page = Buffer.from(transitionPageHtml());
-          out['content-type'] = 'text/html; charset=utf-8';
-          out['content-length'] = String(page.length);
-          out['cache-control'] = 'no-store';
-          proxyRes.resume();
-          res.writeHead(200, out);
-          res.end(page);
-          return;
-        }
-        // polyfill 注入：未压缩 HTML
-        if (injectPolyfills && contentType.includes('text/html') && !isCompressed(proxyRes.headers)) {
-          const chunks = [];
-          proxyRes.on('data', (c) => chunks.push(c));
-          proxyRes.on('end', () => {
-            let html = Buffer.concat(chunks).toString('utf8');
-            if (!html.includes(POLYFILL_MARK)) {
-              html = html.replace(/<head[^>]*>/i, (m) => `${m}${POLYFILL_HTML}`);
-            }
-            const out = Buffer.from(html, 'utf8');
-            const outHeaders = { ...proxyRes.headers };
-            delete outHeaders['content-length'];
-            delete outHeaders['transfer-encoding'];
-            outHeaders['content-length'] = String(out.length);
-            outHeaders['cache-control'] = 'no-store';
-            delete outHeaders['etag'];
-            res.writeHead(proxyRes.statusCode ?? 200, outHeaders);
-            res.end(out);
-          });
+    function dispatch(upstreamPath, dispatchHeaders, { allowAuthRetry }) {
+      const didInject = upstreamPath !== cleanPath;
+      if (!didInject && hasDshAuthCookie(req.headers.cookie)) handshake.clear(clientIp(req));
+      const proxyReq = httpRequest(
+        { host: upstream.host, port: upstream.port, method: req.method, path: upstreamPath, headers: dispatchHeaders, agent: false },
+        (proxyRes) => {
+          // 自愈：上游 401（token/cookie 失效）→ 剥旧 cookie + 注入新 token 再试一次
+          if (allowAuthRetry && proxyRes.statusCode === 401) {
+            const cleaned = stripDshAuthCookies(dispatchHeaders.cookie);
+            const retryHeaders = { ...dispatchHeaders };
+            if (cleaned) retryHeaders.cookie = cleaned; else delete retryHeaders.cookie;
+            const retryPath = withLaunchToken(
+              cleanPath,
+              { method: req.method, headers: retryHeaders, socket: req.socket },
+              launchToken,
+              handshake,
+            );
+            proxyRes.resume();
+            if (retryPath !== cleanPath) { dispatch(retryPath, retryHeaders, { allowAuthRetry: false }); return; }
+            // 注入不了（无 token/超限）→ 原样把 401 透传
+          }
+          const contentType = String(proxyRes.headers['content-type'] ?? '');
+          // Safari 不保存 http://IP 源上 3xx 的 cookie：把注入后的 303 改成 200 过渡页
+          if (didInject && proxyRes.statusCode === 303 && isHtmlRequest(req)) {
+            const out = { ...proxyRes.headers };
+            delete out['content-length'];
+            delete out['transfer-encoding'];
+            delete out['location'];
+            const page = Buffer.from(transitionPageHtml());
+            out['content-type'] = 'text/html; charset=utf-8';
+            out['content-length'] = String(page.length);
+            out['cache-control'] = 'no-store';
+            proxyRes.resume();
+            res.writeHead(200, out);
+            res.end(page);
+            return;
+          }
+          // polyfill 注入：未压缩 HTML
+          if (injectPolyfills && contentType.includes('text/html') && !isCompressed(proxyRes.headers)) {
+            const chunks = [];
+            proxyRes.on('data', (c) => chunks.push(c));
+            proxyRes.on('end', () => {
+              let html = Buffer.concat(chunks).toString('utf8');
+              if (!html.includes(POLYFILL_MARK)) {
+                html = html.replace(/<head[^>]*>/i, (m) => `${m}${POLYFILL_HTML}`);
+              }
+              const out = Buffer.from(html, 'utf8');
+              const outHeaders = { ...proxyRes.headers };
+              delete outHeaders['content-length'];
+              delete outHeaders['transfer-encoding'];
+              outHeaders['content-length'] = String(out.length);
+              outHeaders['cache-control'] = 'no-store';
+              delete outHeaders['etag'];
+              res.writeHead(proxyRes.statusCode ?? 200, outHeaders);
+              res.end(out);
+            });
+            proxyRes.on('error', () => res.destroy());
+            return;
+          }
+          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          proxyRes.pipe(res);
+          res.on('close', () => proxyRes.destroy());
           proxyRes.on('error', () => res.destroy());
-          return;
-        }
-        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
-        proxyRes.pipe(res);
-        res.on('close', () => proxyRes.destroy());
-        proxyRes.on('error', () => res.destroy());
-        proxyRes.on('close', () => { if (!res.writableEnded) res.destroy(); });
-      },
-    );
-    proxyReq.on('error', (err) => {
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(`dsh-relay: 无法连接上游 dsh web（${upstream.host}:${upstream.port}）——先启动 dsh web | upstream unreachable: ${err.message}`);
-    });
-    req.pipe(proxyReq);
+          proxyRes.on('close', () => { if (!res.writableEnded) res.destroy(); });
+        },
+      );
+      proxyReq.on('error', (err) => {
+        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(`dsh-relay: 无法连接上游 dsh web（${upstream.host}:${upstream.port}）——先启动 dsh web | upstream unreachable: ${err.message}`);
+      });
+      req.pipe(proxyReq);
+    }
+
+    dispatch(initialPath, initialHeaders, { allowAuthRetry: canSelfHeal });
   }
 
   // WebSocket upgrade 原样透传（含 Host/Origin 改写与 PIN 校验）

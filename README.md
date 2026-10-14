@@ -7,16 +7,16 @@ English | [简体中文](README.zh-CN.md)
 
 Reach your own DeepSeek Harness (DSH) from your phone, wherever you are. The computer
 running DSH keeps an outbound connection to an endpoint you control — a self-hosted
-relay server, or a tunnel you already run (frp, cloudflared, natapp, …). No inbound
-ports are opened on your computer, connections recover on their own after network
-switches and reboots, and the man in the middle is you — not a tunnel cloud.
+relay server, or an frp server you already have. No inbound ports are opened on your
+computer, connections recover on their own after network switches and reboots, and the
+man in the middle is you — not a tunnel cloud.
 
 ## How it works
 
 ```
-Phone ──HTTPS──▶ Public entry                     Your computer (DSH)
-                 (frps / cloudflared /               │ ▲ outbound tunnel,
-                  your relay server)                 │ ▼ plugin dials out
+Phone ──HTTPS──▶ Public entry          Your computer (DSH)
+                 (frps or                 │ ▲ outbound tunnel,
+                  your relay server)      │ ▼ plugin dials out
                                   ─────────────────▶ dsh-relay plugin
                                                        local reverse proxy :3082
                                                          └─▶ DSH web (127.0.0.1:3080)
@@ -30,9 +30,10 @@ desktop, in real time.
 ## Features
 
 - **Two ways to get a public entry**
-  - *Bring your own tunnel* — reuse an frp server you (or a friend) already have, or
-    go account-free with cloudflared quick tunnels; natapp for mainland China; a
-    universal command template covers bore, rathole, and anything else
+  - *frp tunnel* — reuse an frp server you (or a friend) already have: just two
+    required fields (frps address and token); a live **Test connection** really logs
+    in to the frps once before you start; leave the remote port empty and the plugin
+    discovers the assigned port and builds the QR code for you
   - *Self-hosted relay server* — one Docker container; multi-tenant (many computers,
     isolated per-client secrets), web admin console, join-by-approval enrollment,
     automatic key rotation
@@ -65,16 +66,16 @@ dsh plugin --profile web add 'github:xiaohanqing/dsh-relay#path:packages/plugin'
 
 To upgrade later, run the same command again (or `dsh plugin --profile web update dsh-relay`).
 
-**2a. Connect through a tunnel you already have** (most common path):
+**2a. Connect through an frp server you already have** (most common path):
 
-In the plugin settings, choose **Tunnel** as the access mode and pick your tool:
+In the plugin settings, choose **frp tunnel** as the access mode and fill in just:
 
-- **frp** — fill in the frps address, port, auth token, and remote port; the plugin
-  generates `frpc.toml`, validates it with `frpc verify`, and supervises `frpc`
-- **cloudflared** — quick tunnel: no account, get a temporary HTTPS URL instantly
-- **natapp** — paste the tunnel authtoken from natapp.cn
-- **Custom** — any command with `{{port}}` / `{{configFile}}` placeholders
+- **frps server address** — e.g. `frps.example.com:7000` (port optional, defaults to 7000)
+- **auth token**
 
+Click **Test connection** — the plugin really connects to the frps and logs in once;
+once it passes, click **Start**. The remote port is optional (empty = assigned by the
+frps; the plugin discovers the actual port and generates the QR code automatically).
 Open the public URL (or scan the QR code) on your phone and enter the access PIN.
 
 **2b. Or run your own relay server:**
@@ -96,10 +97,9 @@ settings and approve the request in the admin console. Details:
 - **Rotating secrets**: relay keys rotate automatically every 30 days with a 10-minute
   grace window; rotation is pushed over the already-authenticated channel
 - **No storage**: the relay server forwards bytes and keeps no business data
-- **Plaintext warning**: with an frp TCP mapping — or any `http://` entry — the leg
-  between your phone and the public entry is plaintext, and the PIN travels over it.
-  Prefer an entry that terminates TLS (cloudflared, natapp, or an HTTPS front end for
-  frp); the trade-offs are laid out per tool in [docs/tunnel.md](docs/tunnel.md)
+- **Plaintext warning**: with an frp TCP mapping, the leg between your phone and the
+  frps is plaintext, and the PIN travels over it. Prefer an HTTPS front end in front
+  of frp; the trade-offs are laid out in [docs/tunnel.md](docs/tunnel.md)
 
 ## Documentation
 

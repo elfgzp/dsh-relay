@@ -1,6 +1,6 @@
 {
   "name": "dsh-relay",
-  "description": "手机随时访问你自己的 DSH：流量走你自己的 NAS 中继（自托管），或复用你已有的 frp 等隧道，不依赖任何第三方云。局域网扫码 + 外网隧道，断线自动重连。",
+  "description": "手机随时访问你自己的 DSH：流量走你自己的 NAS 中继（自托管），或复用你已有的 frp 服务。局域网扫码 + frp 隧道，启动前真实验证，断线自动重连。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -57,7 +57,7 @@
     "url": "https://github.com/xiaohanqing/dsh-relay/issues"
   },
   "homepage": "https://github.com/xiaohanqing/dsh-relay#readme",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

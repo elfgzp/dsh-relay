@@ -31,6 +31,8 @@ services:
       # RELAY_ADMIN_PASSWORD: your-admin-password
       RELAY_TLS_CERT: /certs/fullchain.pem
       RELAY_TLS_KEY: /certs/privkey.pem
+      # 入口页门户密码（可选）：非空 = /_/ 选择器与 ?pick= 链接需先输此密码（30 天 cookie）
+      # RELAY_PORTAL_PASSWORD: ${RELAY_PORTAL_PASSWORD:-}
     volumes:
       - ./data:/data          # 注册表 + 管理密码（可写）
       - ./certs:/certs:ro

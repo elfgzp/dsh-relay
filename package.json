@@ -1,9 +1,9 @@
 {
   "name": "dsh-relay-monorepo",
   "private": true,
-  "version": "0.4.0",
-  "packageManager": "pnpm@12.5.1",
-  "description": "Phone access to your own DeepSeek Harness through a relay you control — or any tunnel you already have (frp, cloudflared, natapp, …).",
+  "version": "0.6.1",
+  "packageManager": "pnpm@11.7.0",
+  "description": "Phone access to your own DeepSeek Harness through a relay you control — or a frp server you already have.",
   "scripts": {
     "check": "node scripts/check.mjs",
     "build": "node scripts/build.mjs",

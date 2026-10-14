@@ -48,12 +48,14 @@ var RELAY_ENDPOINTS = Object.freeze({
   relayEnrollCancel: "relay.enroll.cancel",
   tunnelStatus: "tunnel.status",
   tunnelDetect: "tunnel.detect",
+  tunnelValidate: "tunnel.validate",
+  tunnelInstall: "tunnel.installTool",
   tunnelSetConfig: "tunnel.setConfig",
   tunnelStart: "tunnel.start",
   tunnelStop: "tunnel.stop"
 });
 var MODES = ["relay", "tunnel", "lan"];
-var TUNNEL_TOOLS = ["frp", "cloudflared", "natapp", "custom"];
+var TUNNEL_TOOLS = ["frp"];
 var TUNNEL_PHASES = ["idle", "starting", "running", "backoff", "error"];
 function redactStatus(s) {
   const ts = s?.tunnelState && typeof s.tunnelState === "object" ? s.tunnelState : {};
@@ -109,7 +111,7 @@ var inject = ["connection", "slots", "locale"];
 var zh = {
   localeTag: "zh",
   appTitle: "DSH Relay",
-  appSub: "\u4ECE\u4EFB\u4F55\u7F51\u7EDC\u8BBF\u95EE\u8FD9\u53F0\u7535\u8111\u4E0A\u7684 DSH\uFF1A\u81EA\u5EFA\u670D\u52A1\u7AEF\uFF0C\u6216\u590D\u7528\u4F60\u5DF2\u6709\u7684\u96A7\u9053",
+  appSub: "\u4ECE\u4EFB\u4F55\u7F51\u7EDC\u8BBF\u95EE\u8FD9\u53F0\u7535\u8111\u4E0A\u7684 DSH\uFF1A\u81EA\u5EFA\u670D\u52A1\u7AEF\uFF0C\u6216 frp \u96A7\u9053",
   stReady: "\u5DF2\u8FDE\u63A5\u670D\u52A1\u7AEF \xB7 \u5916\u7F51\u53EF\u8BBF\u95EE",
   stConnecting: "\u6B63\u5728\u8FDE\u63A5\u670D\u52A1\u7AEF\u2026",
   stReconnecting: "\u8FDE\u63A5\u4E2D\u65AD\uFF0C\u81EA\u52A8\u91CD\u8FDE\u4E2D",
@@ -122,8 +124,8 @@ var zh = {
   secLan: "\u5C40\u57DF\u7F51\u76F4\u8FDE",
   modeRelay: "\u81EA\u5EFA\u670D\u52A1\u7AEF",
   modeRelayDesc: "\u81EA\u5DF1\u7684\u4E2D\u7EE7\u670D\u52A1\u7AEF\uFF1A\u591A\u53F0\u7535\u8111\u7EDF\u4E00\u7BA1\u7406\u3001\u51C6\u5165\u5BA1\u6279\u3001\u5BC6\u94A5\u8F6E\u6362",
-  modeTunnel: "\u5916\u63A5\u96A7\u9053",
-  modeTunnelDesc: "\u590D\u7528\u5DF2\u6709\u7684 frp \u7B49\u96A7\u9053\u5DE5\u5177\uFF0C\u65E0\u9700\u90E8\u7F72\u670D\u52A1\u7AEF",
+  modeTunnel: "frp \u96A7\u9053",
+  modeTunnelDesc: "\u590D\u7528\u5DF2\u6709\u7684 frp \u670D\u52A1\uFF0C\u65E0\u9700\u90E8\u7F72\u670D\u52A1\u7AEF",
   modeActive: "\u4F7F\u7528\u4E2D",
   lanSummaryOff: "\u5916\u7F51\u8BBF\u95EE\u672A\u5F00\u542F",
   lanSummaryRelay: "\u5916\u7F51\u7ECF\u4E2D\u7EE7\u670D\u52A1\u7AEF\u5F00\u653E",
@@ -140,31 +142,25 @@ var zh = {
   tunnelStateBackoff: "\u96A7\u9053\u8FDB\u7A0B\u5F02\u5E38\u9000\u51FA\uFF0C\u81EA\u52A8\u91CD\u542F\u4E2D",
   tunnelStateError: "\u96A7\u9053\u9519\u8BEF",
   tunnelStateIdle: "\u96A7\u9053\u672A\u542F\u52A8",
-  fProxyType: "\u66B4\u9732\u5F62\u6001",
-  fTcp: "TCP \u7AEF\u53E3\u6620\u5C04",
-  fHttp: "HTTP \u57DF\u540D",
-  fHttps: "HTTPS \u57DF\u540D",
-  fRaw: "\u9AD8\u7EA7\uFF1A\u5B8C\u6574 frpc.toml",
   fServerAddr: "frps \u670D\u52A1\u5668\u5730\u5740",
-  fServerPort: "frps \u7AEF\u53E3",
+  fServerAddrPh: "frps.example.com:7000\uFF08\u7AEF\u53E3\u53EF\u7701\u7565\uFF0C\u9ED8\u8BA4 7000\uFF09",
   fToken: "\u9274\u6743 token",
-  fRemotePort: "\u8FDC\u7A0B\u7AEF\u53E3\uFF08\u53EF\u7A7A\uFF09",
-  fRemotePortPh: "\u7559\u7A7A = \u670D\u52A1\u7AEF\u968F\u673A\u5206\u914D",
-  fCustomDomain: "\u81EA\u5B9A\u4E49\u57DF\u540D",
-  fSubdomain: "\u5B50\u57DF\u540D\uFF08frps \u7684 subDomainHost \u4E0B\uFF09",
-  fRawToml: "frpc.toml \u5185\u5BB9\uFF08localPort \u6307\u5411\u6CE8\u5165\u7AEF\u53E3\uFF09",
-  fBinPath: "\u4E8C\u8FDB\u5236\u8DEF\u5F84\uFF08\u53EF\u7A7A = \u81EA\u52A8\u63A2\u6D4B\uFF09",
-  fTokenCloud: "Tunnel Token\uFF08\u53EF\u7A7A\uFF09",
-  fTokenCloudPh: "\u7559\u7A7A = \u514D\u8D26\u53F7\u4E34\u65F6\u57DF\u540D",
-  fAuthtoken: "\u96A7\u9053 authtoken",
-  fCommand: "\u542F\u52A8\u547D\u4EE4",
-  fCommandPh: "bore local {{port}} --to bore.pub",
-  fConfigTemplate: "\u914D\u7F6E\u6587\u4EF6\u6A21\u677F\uFF08\u53EF\u9009\uFF0C\u652F\u6301 {{port}} / {{configFile}} \u5360\u4F4D\u7B26\uFF09",
-  fConfigFileName: "\u914D\u7F6E\u6587\u4EF6\u540D\uFF08\u53EF\u9009\uFF09",
-  fPublicUrl: "\u516C\u7F51\u5730\u5740\uFF08\u53EF\u9009\uFF0C\u7528\u4E8E\u4E8C\u7EF4\u7801\uFF09",
-  warnPlainTcp: "\u624B\u673A\u5230 frps \u4E4B\u95F4\u4E3A\u660E\u6587 HTTP\uFF0C\u8BBF\u95EE\u5BC6\u7801\u4F1A\u7ECF\u8FC7\u8BE5\u94FE\u8DEF\uFF1Bfrps \u6709\u57DF\u540D\u548C\u8BC1\u4E66\u65F6\u5EFA\u8BAE\u6539\u7528 HTTPS \u5F62\u6001",
-  warnPlainCustom: "\u516C\u7F51\u5730\u5740\u4E3A\u660E\u6587 HTTP\uFF0C\u8BBF\u95EE\u5BC6\u7801\u4F1A\u7ECF\u8FC7\u8BE5\u94FE\u8DEF\uFF1B\u5EFA\u8BAE\u4F7F\u7528 HTTPS \u5165\u53E3",
-  advTunnel: "\u9AD8\u7EA7\uFF1A\u7A33\u5B9A\u6CE8\u5165\u7AEF\u53E3",
+  fRemotePort: "\u8FDC\u7A0B\u7AEF\u53E3\uFF08\u53EF\u9009\uFF09",
+  fRemotePortPh: "\u7559\u7A7A = \u7531 frps \u968F\u673A\u5206\u914D\uFF0C\u81EA\u52A8\u53D1\u73B0",
+  fBinPath: "frpc \u8DEF\u5F84\uFF08\u53EF\u7A7A = \u81EA\u52A8\u63A2\u6D4B\uFF09",
+  vBtn: "\u9A8C\u8BC1\u8FDE\u63A5",
+  vRunning: "\u6B63\u5728\u9A8C\u8BC1\uFF1A\u8FDE\u63A5 frps \u5E76\u6D4B\u8BD5\u767B\u5F55\u2026",
+  vOkUrl: "\u9A8C\u8BC1\u901A\u8FC7\uFF0C\u516C\u7F51\u5730\u5740\u53EF\u7528",
+  vOkNoUrl: "\u9A8C\u8BC1\u901A\u8FC7\uFF1Atoken \u6709\u6548\uFF0C\u5DF2\u6210\u529F\u767B\u5F55 frps",
+  vFail: "\u9A8C\u8BC1\u5931\u8D25\uFF1A",
+  vHint: "\u542F\u52A8\u524D\u4F1A\u5148\u81EA\u52A8\u9A8C\u8BC1\uFF1B\u9A8C\u8BC1\u4F1A\u771F\u5B9E\u8FDE\u63A5\u4E00\u6B21 frps \u5E76\u6D4B\u8BD5\u767B\u5F55",
+  installBtn: "\u4E00\u952E\u4E0B\u8F7D frpc",
+  installRunning: "\u6B63\u5728\u4E0B\u8F7D frpc\uFF08\u7EA6 15MB\uFF0C\u8DDF\u968F\u7CFB\u7EDF\u4EE3\u7406\uFF09\u2026",
+  installOk: "\u2713 frpc \u5DF2\u88C5\u597D",
+  installFail: "\u4E0B\u8F7D\u5931\u8D25\uFF1A",
+  installHint: "\u8FD9\u53F0\u673A\u5668\u8FD8\u6CA1\u88C5 frpc\u3002\u70B9\u4E0B\u9762\u4E00\u952E\u4E0B\u8F7D\uFF08\u81EA\u52A8\u8DDF\u968F\u7CFB\u7EDF\u4EE3\u7406\uFF09\uFF0C\u6216\u624B\u52A8\u4E0B\u8F7D\u540E\u653E\u8FDB\u300C\u9AD8\u7EA7\u300D\u91CC\u7684\u8DEF\u5F84",
+  warnPlainTcp: "\u624B\u673A\u5230 frps \u4E4B\u95F4\u4E3A\u660E\u6587 HTTP\uFF0C\u8BBF\u95EE\u5BC6\u7801\u4F1A\u7ECF\u8FC7\u8BE5\u94FE\u8DEF\uFF1Bfrps \u6709\u57DF\u540D\u548C\u8BC1\u4E66\u65F6\u5EFA\u8BAE\u5728 frps \u524D\u52A0\u4E00\u5C42 HTTPS \u53CD\u4EE3",
+  advTunnel: "\u9AD8\u7EA7",
   advTunnelDesc: "\u672C\u673A\u56DE\u73AF\u7AEF\u53E3\u3002\u4EFB\u4F55\u96A7\u9053\u5DE5\u5177\u628A\u6D41\u91CF\u8F6C\u53D1\u5230\u8FD9\u91CC\u5373\u53EF\u63A5\u5165\uFF0C\u65E0\u9700\u63D2\u4EF6\u6258\u7BA1",
   cfgTitle: "\u8FDE\u63A5\u5230\u4F60\u7684\u670D\u52A1\u7AEF",
   cfgStep1: "\u2460 \u670D\u52A1\u7AEF\u5730\u5740",
@@ -176,6 +172,7 @@ var zh = {
   cfgEdit: "\u4FEE\u6539\u670D\u52A1\u7AEF",
   cfgCurrent: "\u5F53\u524D\u670D\u52A1\u7AEF",
   qrHintWan: "\u624B\u673A\u6D4F\u89C8\u5668\u6253\u5F00\u6B64\u5730\u5740\uFF08\u4EFB\u610F\u7F51\u7EDC\uFF09",
+  qrHintPortal: "\u591A\u53F0\u7535\u8111\u5171\u7528\u6B64\u5165\u53E3\uFF1A\u626B\u54EA\u53F0\u7684\u7801\u8FDB\u54EA\u53F0\uFF1B\u6362\u673A\u5668\u65F6\u6253\u5F00\u300C\u5730\u5740 + /_/\u300D\u91CD\u65B0\u9009\u62E9\u3002",
   qrHintLan: "\u624B\u673A\u8FDE\u540C\u4E00 WiFi \u626B\u7801\u76F4\u8FBE",
   wanOffHint: "\u5F00\u542F\u540E\uFF0C\u624B\u673A\u5728\u4EFB\u610F\u7F51\u7EDC\u90FD\u80FD\u901A\u8FC7\u4F60\u7684\u4E2D\u7EE7\u670D\u52A1\u7AEF\u8BBF\u95EE\u8FD9\u91CC\u3002",
   pinTitle: "\u8BBF\u95EE\u5BC6\u7801",
@@ -212,7 +209,7 @@ var zh = {
 var en = {
   localeTag: "en",
   appTitle: "DSH Relay",
-  appSub: "Reach the DSH on this computer from anywhere \u2014 your own relay server, or a tunnel you already have",
+  appSub: "Reach the DSH on this computer from anywhere \u2014 your own relay server, or a frp tunnel",
   stReady: "Connected \xB7 internet access active",
   stConnecting: "Connecting to relay server\u2026",
   stReconnecting: "Connection lost, reconnecting",
@@ -225,8 +222,8 @@ var en = {
   secLan: "LAN direct",
   modeRelay: "Relay server",
   modeRelayDesc: "Your own relay: multi-device management, approval join, key rotation",
-  modeTunnel: "Bring your own tunnel",
-  modeTunnelDesc: "Reuse a tunnel you already have (frp, \u2026) \u2014 no server to deploy",
+  modeTunnel: "frp tunnel",
+  modeTunnelDesc: "Reuse a frp server you already have \u2014 no server to deploy",
   modeActive: "Active",
   lanSummaryOff: "Internet access is off",
   lanSummaryRelay: "Internet access via relay server",
@@ -243,31 +240,25 @@ var en = {
   tunnelStateBackoff: "Tunnel exited, restarting",
   tunnelStateError: "Tunnel error",
   tunnelStateIdle: "Tunnel not running",
-  fProxyType: "Exposure mode",
-  fTcp: "TCP port mapping",
-  fHttp: "HTTP vhost",
-  fHttps: "HTTPS vhost",
-  fRaw: "Advanced: full frpc.toml",
   fServerAddr: "frps server address",
-  fServerPort: "frps port",
+  fServerAddrPh: "frps.example.com:7000 (port optional, defaults to 7000)",
   fToken: "Auth token",
   fRemotePort: "Remote port (optional)",
-  fRemotePortPh: "empty = assigned by the server",
-  fCustomDomain: "Custom domain",
-  fSubdomain: "Subdomain (under frps subDomainHost)",
-  fRawToml: "frpc.toml content (localPort points at the inlet)",
-  fBinPath: "Binary path (empty = auto-detect)",
-  fTokenCloud: "Tunnel token (optional)",
-  fTokenCloudPh: "empty = account-free temporary URL",
-  fAuthtoken: "Tunnel authtoken",
-  fCommand: "Launch command",
-  fCommandPh: "bore local {{port}} --to bore.pub",
-  fConfigTemplate: "Config file template (optional; {{port}} / {{configFile}} placeholders)",
-  fConfigFileName: "Config file name (optional)",
-  fPublicUrl: "Public URL (optional, for the QR code)",
-  warnPlainTcp: "Traffic between your phone and the frp server is plain HTTP \u2014 the access PIN travels over it. Prefer the HTTPS mode when your frps has a domain and certificate.",
-  warnPlainCustom: "The public URL is plain HTTP \u2014 the access PIN travels over it. Prefer an HTTPS entry.",
-  advTunnel: "Advanced: stable inlet port",
+  fRemotePortPh: "empty = assigned by the frps, auto-discovered",
+  fBinPath: "frpc path (empty = auto-detect)",
+  vBtn: "Test connection",
+  vRunning: "Testing: connecting to frps and logging in\u2026",
+  vOkUrl: "OK \u2014 public URL is reachable",
+  vOkNoUrl: "OK \u2014 token valid, logged in to frps",
+  vFail: "Validation failed: ",
+  vHint: "Starting validates automatically first; the test really connects to the frps and logs in once",
+  installBtn: "Download frpc",
+  installRunning: "Downloading frpc (~15 MB, follows system proxy)\u2026",
+  installOk: "\u2713 frpc installed",
+  installFail: "Download failed: ",
+  installHint: "frpc is not installed on this machine. Download it in one click (follows the system proxy), or install it manually and set the path under Advanced.",
+  warnPlainTcp: "Traffic between your phone and the frp server is plain HTTP \u2014 the access PIN travels over it. Prefer an HTTPS front end in front of frps when it has a domain and certificate.",
+  advTunnel: "Advanced",
   advTunnelDesc: "Loopback port on this computer. Any tunnel tool can simply forward traffic here \u2014 no supervision needed",
   cfgTitle: "Connect to your relay server",
   cfgStep1: "\u2460 Server address",
@@ -279,6 +270,7 @@ var en = {
   cfgEdit: "Edit server",
   cfgCurrent: "Server",
   qrHintWan: "Open on your phone (any network)",
+  qrHintPortal: 'Multiple machines share this entry: each QR opens its own machine. To switch later, open "<address>/_/" .',
   qrHintLan: "Same Wi-Fi: scan to open",
   wanOffHint: "Once enabled, your phone can reach this DSH through your relay server from anywhere.",
   pinTitle: "Access PIN",
@@ -336,7 +328,6 @@ var S = {
 };
 var STATE_COLORS = { ready: "#16a34a", connecting: "#d97706", reconnecting: "#d97706", error: "#dc2626", idle: "#6b7280" };
 var TUNNEL_STATE_COLORS = { running: "#16a34a", starting: "#d97706", backoff: "#d97706", error: "#dc2626", idle: "#6b7280" };
-var TOOL_ORDER = ["frp", "cloudflared", "natapp", "custom"];
 function Switch(on, onClick) {
   return (0, import_react.createElement)(
     "button",
@@ -620,6 +611,7 @@ function RelaySettingsTab({ rpcCall, t }) {
         null,
         maskableUrl(st.relayUrl),
         (0, import_react.createElement)("div", { style: { ...S.muted, margin: "4px 0 10px" } }, t("qrHintWan")),
+        rs.server?.portal ? (0, import_react.createElement)("div", { style: { ...S.muted, marginBottom: 10 } }, t("qrHintPortal")) : null,
         (0, import_react.createElement)("button", { style: S.mini, onClick: () => copy(st.relayUrl) }, t("copy")),
         rs.server?.phone !== void 0 ? (0, import_react.createElement)("div", { style: { ...S.muted, marginTop: 10 } }, tf("serverStats", { phone: rs.server.phone, idle: rs.server.idle ?? "\u2014" })) : null,
         pinBlock("public", st.accessToken, st.publicPinCustom, t("pinDesc"))
@@ -657,11 +649,10 @@ function RelaySettingsTab({ rpcCall, t }) {
   (0, import_react.useEffect)(() => {
     if (!st || tformInit.current) return;
     tformInit.current = true;
-    const tc = st.tunnelConfig ?? { tool: "frp", binPath: "", config: {} };
-    setTform({ tool: tc.tool, binPath: tc.binPath ?? "", cfg: { ...tc.config ?? {} } });
+    const tc = st.tunnelConfig ?? { binPath: "", config: {} };
+    setTform({ binPath: tc.binPath ?? "", cfg: { ...tc.config ?? {} } });
   }, [st]);
-  const toolList = tools.length ? TOOL_ORDER.map((id) => tools.find((x) => x.id === id)).filter(Boolean) : TOOL_ORDER.map((id) => ({ id }));
-  const curTool = toolList.find((x) => x.id === tform?.tool) ?? null;
+  const frpTool = Array.isArray(tools) ? tools.find((x) => x.id === "frp") ?? null : null;
   const setTcfg = (key, value) => setTform((c) => ({ ...c, cfg: { ...c.cfg, [key]: value } }));
   const field = (label, key, opts = {}) => (0, import_react.createElement)(
     "div",
@@ -675,148 +666,68 @@ function RelaySettingsTab({ rpcCall, t }) {
       onChange: (e) => setTcfg(key, e.target.value)
     })
   );
-  const fieldArea = (label, key, ph) => (0, import_react.createElement)(
-    "div",
-    { style: { marginTop: 8 } },
-    (0, import_react.createElement)("div", { style: S.field }, label),
-    (0, import_react.createElement)("textarea", {
-      style: { ...S.input, minHeight: 90, fontFamily: "ui-monospace,Menlo,monospace", resize: "vertical" },
-      placeholder: ph ?? "",
-      value: tform?.cfg?.[key] ?? "",
-      onChange: (e) => setTcfg(key, e.target.value)
-    })
-  );
-  const binPathField = (0, import_react.createElement)(
-    "div",
-    { style: { marginTop: 8 } },
-    (0, import_react.createElement)("div", { style: S.field }, t("fBinPath")),
-    (0, import_react.createElement)("input", {
-      style: { ...S.input, fontFamily: "ui-monospace,Menlo,monospace" },
-      placeholder: "/usr/local/bin/frpc",
-      value: tform?.binPath ?? "",
-      onChange: (e) => setTform((c) => ({ ...c, binPath: e.target.value.trim() }))
-    })
-  );
-  const [frpSel, setFrpSel] = (0, import_react.useState)(null);
-  const frpMode = frpSel ?? (String(tform?.cfg?.rawToml ?? "").trim() ? "raw" : ["http", "https"].includes(tform?.cfg?.proxyType) ? tform.cfg.proxyType : "tcp");
-  const formPlainWarn = tform?.tool === "frp" && frpMode === "tcp" || tform?.tool === "custom" && String(tform?.cfg?.publicUrl ?? "").trim().startsWith("http://");
-  const runTool = st?.tunnelConfig?.tool ?? ts.tool;
-  const runCf = st?.tunnelConfig?.config ?? {};
-  const runPlainWarn = runTool === "frp" && !String(runCf.rawToml ?? "").trim() && ["tcp", "", void 0].includes(runCf.proxyType) || runTool === "custom" && String(runCf.publicUrl ?? "").trim().startsWith("http://");
-  const toolChips = (0, import_react.createElement)(
-    "div",
-    null,
-    (0, import_react.createElement)("div", { style: { ...S.field, fontWeight: 600, marginTop: 4 } }, t("tunnelTool")),
-    (0, import_react.createElement)(
-      "div",
-      { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 } },
-      toolList.map((td) => (0, import_react.createElement)(
-        "button",
-        {
-          key: td.id,
-          title: td.reason ?? "",
-          onClick: () => setTform((c) => ({ ...c ?? { binPath: "", cfg: {} }, tool: td.id })),
-          style: {
-            ...S.mini,
-            height: 28,
-            padding: "0 10px",
-            fontSize: 12,
-            cursor: "pointer",
-            ...tform?.tool === td.id ? { borderColor: "var(--dsw-alias-brand-primary,#4f6ef7)", color: "var(--dsw-alias-brand-primary,#4f6ef7)", fontWeight: 700 } : {}
-          }
-        },
-        td.label ?? td.id,
-        " ",
-        td.id === "custom" ? null : (0, import_react.createElement)("span", { style: { color: td.available ? "var(--dsw-alias-state-success-primary,#16a34a)" : "var(--dsw-alias-label-tertiary,#8b93a1)" } }, td.available ? "\u25CF" : "\u25CB")
-      ))
-    )
-  );
-  const toolDocs = curTool?.docs ? (0, import_react.createElement)("div", { style: { ...S.muted, marginTop: 8 } }, localeEn ? curTool.docs.en : curTool.docs.zh) : null;
-  const toolDownload = curTool && !curTool.available && curTool.docs ? (0, import_react.createElement)(
-    "div",
-    { style: { ...S.muted, marginTop: 6 } },
-    `\u25CB ${t("toolMissing")} \xB7 ${localeEn ? curTool.docs.download.en : curTool.docs.download.zh}`,
-    curTool.docs.downloadUrl ? (0, import_react.createElement)("a", { href: curTool.docs.downloadUrl, target: "_blank", rel: "noreferrer", style: { ...S.link, marginLeft: 6 } }, t("tunnelDownload")) : null
-  ) : null;
   const frpForm = (0, import_react.createElement)(
     "div",
     null,
-    (0, import_react.createElement)(
-      "div",
-      { style: { marginTop: 8 } },
-      (0, import_react.createElement)("div", { style: S.field }, t("fProxyType")),
-      (0, import_react.createElement)(
-        "select",
-        {
-          style: { ...S.input, width: "auto", marginTop: 4 },
-          value: frpMode,
-          onChange: (e) => {
-            const v = e.target.value;
-            setFrpSel(v);
-            if (v !== "raw") setTform((c) => ({ ...c, cfg: { ...c.cfg, proxyType: v, rawToml: null } }));
-          }
-        },
-        (0, import_react.createElement)("option", { value: "tcp" }, t("fTcp")),
-        (0, import_react.createElement)("option", { value: "http" }, t("fHttp")),
-        (0, import_react.createElement)("option", { value: "https" }, t("fHttps")),
-        (0, import_react.createElement)("option", { value: "raw" }, t("fRaw"))
-      )
-    ),
-    frpMode === "raw" ? fieldArea(t("fRawToml"), "rawToml") : (0, import_react.createElement)(
-      "div",
-      null,
-      field(t("fServerAddr"), "serverAddr", { ph: "frps.example.com \u6216 1.2.3.4" }),
-      field(t("fServerPort"), "serverPort", { ph: "7000" }),
-      field(t("fToken"), "token", { type: "password", ph: t("tokenPlaceholder") }),
-      frpMode === "tcp" ? field(t("fRemotePort"), "remotePort", { ph: t("fRemotePortPh") }) : (0, import_react.createElement)(
-        "div",
-        null,
-        field(t("fCustomDomain"), "customDomain", { ph: "dsh.example.com" }),
-        field(t("fSubdomain"), "subdomain", { ph: "dsh" })
-      )
-    )
+    field(t("fServerAddr"), "serverAddr", { ph: t("fServerAddrPh") }),
+    field(t("fToken"), "token", { type: "password", ph: t("tokenPlaceholder") }),
+    field(t("fRemotePort"), "remotePort", { ph: t("fRemotePortPh") })
   );
-  const tunnelForms = {
-    frp: frpForm,
-    cloudflared: (0, import_react.createElement)("div", null, field(t("fTokenCloud"), "token", { type: "password", ph: t("fTokenCloudPh") })),
-    natapp: (0, import_react.createElement)("div", null, field(t("fAuthtoken"), "authtoken", { type: "password", ph: "xxxxxxxx" })),
-    custom: (0, import_react.createElement)(
-      "div",
-      null,
-      field(t("fCommand"), "command", { ph: t("fCommandPh") }),
-      fieldArea(t("fConfigTemplate"), "configTemplate", "local_port = {{port}}"),
-      field(t("fConfigFileName"), "configFileName", { ph: "client.toml" }),
-      field(t("fPublicUrl"), "publicUrl", { ph: "https://\u2026" })
-    )
-  };
   const tunnelSavePayload = () => {
     const out = {};
     for (const [k, v] of Object.entries(tform?.cfg ?? {})) out[k] = v === "" || v == null ? null : v;
-    return { tool: tform.tool, binPath: String(tform?.binPath ?? "").trim(), config: out };
+    return { binPath: String(tform?.binPath ?? "").trim(), config: out };
   };
   const saveTunnelCfg = async () => call(RELAY_ENDPOINTS.tunnelSetConfig, tunnelSavePayload());
+  const [vState, setVState] = (0, import_react.useState)({ running: false, ok: null, detail: "", url: "" });
+  const runValidation = async () => {
+    setVState({ running: true, ok: null, detail: "", url: "" });
+    try {
+      await saveTunnelCfg();
+      const r = await call(RELAY_ENDPOINTS.tunnelValidate, {});
+      setVState({ running: false, ok: r.ok === true, detail: r.detail ?? "", url: r.url ?? "" });
+      return r.ok === true;
+    } catch (e) {
+      setVState({ running: false, ok: false, detail: e.message, url: "" });
+      return false;
+    }
+  };
   const startTunnelFlow = async () => {
-    await saveTunnelCfg();
+    const okToStart = await runValidation();
+    if (!okToStart) return null;
     return call(RELAY_ENDPOINTS.tunnelStart, { confirm: true });
   };
-  const [tAdvOpen, setTAdvOpen] = (0, import_react.useState)(false);
-  const inletText = `127.0.0.1:${st?.tunnelInletPort ?? ""}`;
-  const tunnelAdv = (0, import_react.createElement)(
+  const vLine = vState.running ? (0, import_react.createElement)("div", { style: { ...S.warn, marginTop: 10 } }, t("vRunning")) : vState.ok === true ? (0, import_react.createElement)("div", { style: { ...S.ok, marginTop: 10 } }, "\u2713 " + (vState.url ? `${t("vOkUrl")}\uFF1A${vState.url}` : t("vOkNoUrl"))) : vState.ok === false ? (0, import_react.createElement)("div", { style: { ...S.err, marginTop: 10 } }, t("vFail") + errText(vState.detail)) : (0, import_react.createElement)("div", { style: { ...S.muted, marginTop: 10 } }, t("vHint"));
+  const [iState, setIState] = (0, import_react.useState)({ running: false, ok: null, detail: "" });
+  const installFlow = async () => {
+    setIState({ running: true, ok: null, detail: "" });
+    try {
+      const r = await call(RELAY_ENDPOINTS.tunnelInstall, {});
+      setIState({ running: false, ok: true, detail: r.binPath ?? "" });
+      setVState({ running: false, ok: null, detail: "", url: "" });
+      await runValidation();
+    } catch (e) {
+      setIState({ running: false, ok: false, detail: e.message });
+    }
+  };
+  const binMissing = frpTool && frpTool.available === false || iState.running || iState.ok !== null || vState.ok === false && /frpc|not found|未找到/i.test(vState.detail);
+  const binBlock = binMissing ? (0, import_react.createElement)(
     "div",
-    { style: { marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--dsw-alias-border-l2,#e5e7eb)" } },
-    (0, import_react.createElement)("button", { style: S.mini, onClick: () => setTAdvOpen((v) => !v) }, (tAdvOpen ? "\u25BE " : "\u25B8 ") + t("advTunnel")),
-    tAdvOpen ? (0, import_react.createElement)(
+    { style: { marginTop: 10, padding: "10px 12px", border: "1px dashed var(--dsw-alias-border-l2,#d1d5db)", borderRadius: 8 } },
+    (0, import_react.createElement)("div", { style: S.muted }, t("installHint")),
+    (0, import_react.createElement)(
       "div",
-      { style: { marginTop: 8 } },
+      { style: { display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" } },
       (0, import_react.createElement)(
-        "div",
-        { style: { display: "flex", alignItems: "center", gap: 8 } },
-        (0, import_react.createElement)("span", { style: { ...S.url, fontSize: 13 } }, st?.tunnelInletPort ? inletText : "\u2014"),
-        st?.tunnelInletPort ? (0, import_react.createElement)("button", { style: S.mini, onClick: () => copy(inletText) }, t("copy")) : null
+        "button",
+        { style: { ...S.mini, fontWeight: 700 }, disabled: busy || iState.running, onClick: () => applyTunnel(installFlow) },
+        iState.running ? t("installRunning") : t("installBtn")
       ),
-      (0, import_react.createElement)("div", { style: { ...S.muted, marginTop: 6 } }, t("advTunnelDesc"))
-    ) : null
-  );
+      (0, import_react.createElement)("a", { href: "https://gofrp.org/zh-cn/docs/download/", target: "_blank", rel: "noreferrer", style: S.link }, t("tunnelDownload"))
+    ),
+    iState.ok === true ? (0, import_react.createElement)("div", { style: { ...S.ok, marginTop: 8 } }, t("installOk")) : null,
+    iState.ok === false ? (0, import_react.createElement)("div", { style: { ...S.err, marginTop: 8 } }, t("installFail") + errText(iState.detail)) : null
+  ) : null;
   const tunnelStatusLine = (0, import_react.createElement)(
     "div",
     { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 12 } },
@@ -826,6 +737,31 @@ function RelaySettingsTab({ rpcCall, t }) {
       { style: { fontSize: 12, color: "var(--dsw-alias-label-secondary,#6b7280)" } },
       (ts.phase === "running" ? t("tunnelStateRunning") : ts.phase === "starting" ? t("tunnelStateStarting") : ts.phase === "backoff" ? t("tunnelStateBackoff") : ts.phase === "error" ? t("tunnelStateError") : t("tunnelStateIdle")) + (ts.detail ? ` \xB7 ${errText(ts.detail)}` : "")
     )
+  );
+  const [tAdvOpen, setTAdvOpen] = (0, import_react.useState)(false);
+  const inletText = `127.0.0.1:${st?.tunnelInletPort ?? ""}`;
+  const tunnelAdv = (0, import_react.createElement)(
+    "div",
+    { style: { marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--dsw-alias-border-l2,#e5e7eb)" } },
+    (0, import_react.createElement)("button", { style: S.mini, onClick: () => setTAdvOpen((v) => !v) }, (tAdvOpen ? "\u25BE " : "\u25B8 ") + t("advTunnel")),
+    tAdvOpen ? (0, import_react.createElement)(
+      "div",
+      { style: { marginTop: 8 } },
+      (0, import_react.createElement)("div", { style: S.field }, t("fBinPath")),
+      (0, import_react.createElement)("input", {
+        style: { ...S.input, fontFamily: "ui-monospace,Menlo,monospace" },
+        placeholder: "/usr/local/bin/frpc",
+        value: tform?.binPath ?? "",
+        onChange: (e) => setTform((c) => ({ ...c, binPath: e.target.value.trim() }))
+      }),
+      (0, import_react.createElement)(
+        "div",
+        { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 8 } },
+        (0, import_react.createElement)("span", { style: { ...S.url, fontSize: 13 } }, st?.tunnelInletPort ? inletText : "\u2014"),
+        st?.tunnelInletPort ? (0, import_react.createElement)("button", { style: S.mini, onClick: () => copy(inletText) }, t("copy")) : null
+      ),
+      (0, import_react.createElement)("div", { style: { ...S.muted, marginTop: 6 } }, t("advTunnelDesc"))
+    ) : null
   );
   const tunnelRunning = tunnelOn || ["starting", "backoff"].includes(ts.phase);
   const tunnelBlock = (0, import_react.createElement)(
@@ -845,7 +781,7 @@ function RelaySettingsTab({ rpcCall, t }) {
           maskableUrl(st.tunnelUrl),
           (0, import_react.createElement)("div", { style: { ...S.muted, margin: "4px 0 10px" } }, t("qrHintWan")),
           (0, import_react.createElement)("button", { style: S.mini, onClick: () => copy(st.tunnelUrl) }, t("copy")),
-          runPlainWarn ? (0, import_react.createElement)("div", { style: { ...S.warn, marginTop: 8 } }, "\u26A0 " + (runTool === "frp" ? t("warnPlainTcp") : t("warnPlainCustom"))) : null,
+          (0, import_react.createElement)("div", { style: { ...S.warn, marginTop: 8 } }, "\u26A0 " + t("warnPlainTcp")),
           pinBlock("public", st.accessToken, st.publicPinCustom, t("pinDesc"))
         )
       ) : null,
@@ -866,22 +802,18 @@ function RelaySettingsTab({ rpcCall, t }) {
       tform ? (0, import_react.createElement)(
         "div",
         null,
-        toolChips,
-        toolDocs,
-        toolDownload,
-        tunnelForms[tform.tool] ?? null,
-        binPathField,
-        formPlainWarn ? (0, import_react.createElement)("div", { style: { ...S.warn, marginTop: 10 } }, "\u26A0 " + (tform.tool === "frp" ? t("warnPlainTcp") : t("warnPlainCustom"))) : null,
+        binBlock,
+        frpForm,
+        vLine,
         (0, import_react.createElement)(
           "div",
           { style: { display: "flex", gap: 8, marginTop: 12, alignItems: "center", flexWrap: "wrap" } },
-          (0, import_react.createElement)("button", { style: S.mini, disabled: busy, onClick: () => applyTunnel(saveTunnelCfg) }, t("tunnelSave")),
-          (0, import_react.createElement)("button", { style: S.primary, disabled: busy, onClick: () => applyTunnel(startTunnelFlow) }, busy ? t("opening") : t("tunnelStart")),
-          tunnelErr && !(ts.phase !== "idle") ? errOf(tunnelErr) : null
-        )
+          (0, import_react.createElement)("button", { style: S.mini, disabled: busy || vState.running, onClick: () => applyTunnel(runValidation) }, t("vBtn")),
+          (0, import_react.createElement)("button", { style: S.primary, disabled: busy || vState.running, onClick: () => applyTunnel(startTunnelFlow) }, busy || vState.running ? t("opening") : t("tunnelStart"))
+        ),
+        tunnelAdv
       ) : null
-    ) : null,
-    tunnelAdv
+    ) : null
   );
   const wanActiveMode = mode === "relay" && wanOn ? "relay" : mode === "tunnel" && tunnelOn ? "tunnel" : null;
   const lanSummaryRow = (0, import_react.createElement)(

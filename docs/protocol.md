@@ -31,9 +31,12 @@
 
 - **插件归属**：插件连接 `/__relay/ctl`、`/__relay/data` 时带 `x-relay-token` 头，
   服务端按 token 找到唯一对应客户端。每个客户端拥有独立的控制连接与数据池，互不可见。
-- **手机路由**：手机请求按 `Host` 头（小写、去端口）精确匹配客户端 `domain`；
-  未匹配时落到**没有 domain 的默认客户端**（裸 IP 访问兼容）；注册表全带 domain 且
-  Host 不匹配时返回 `421 Misdirected Request`。
+- **手机路由**（优先级从高到低）：
+  1. `Host` 头（小写、去端口）精确匹配客户端 `domain`；
+  2. 入口页记住的选择：cookie `dsh_relay_route=<id>`（指向已删除的客户端不静默改道，回入口页）；
+  3. 唯一没有 domain 的默认客户端（裸地址访问兼容，单客户端部署行为不变）；
+  4. 找不到唯一落点（多台默认候选 / 全带 domain 且 Host 不匹配）→ 返回**入口页选择器**
+     （`/_/`，列出各客户端主机名/在线状态；`?pick=<id>` 写 cookie 30 天后 303 回原路径）。
 - 同一 token 不允许重复，domain 亦然；id 仅用于日志与 `/__relay/status` 展示。
 - 向后兼容：只配 `RELAY_TOKEN` 的部署等价于单客户端注册表 `[{id:"default", token}]`。
 
@@ -43,7 +46,8 @@
 
 请求头：`x-relay-token: <客户端 token>`。
 
-- 服务端→插件首帧：`{"type":"hello","server":"dsh-relay-server/x","protocol":1,"client":"<id>","pool":8}`
+- 服务端→插件首帧：`{"type":"hello","server":"dsh-relay-server/x","protocol":1,"client":"<id>","pool":8,"portal":true}`
+  （`portal: true` 表示服务端支持 `/_/` 入口页，插件可把二维码升级为 `?pick=<client>` 专属链接）
 - 心跳：插件每 15s 发 `{"type":"ping","t":<ms>}`，服务端回 `{"type":"pong","t":...}`；
   20s 无 pong 判定断线重连。
 - 服务端每 10s 推 `{"type":"stats",...}`（本客户端视角）。
@@ -71,7 +75,12 @@
 
 - 是 HTTP 且路径为 `/__relay/status` → 免鉴权回 `{"ok":true,...}`（健康检查/探活）；
 - 是 HTTP 且路径以 `/__relay/` 开头 → 插件通道（按上面鉴权）；
-- 其余（含超限/超时/非 HTTP）→ 当作手机流，按 Host 路由后整条透传。
+- 是 HTTP 且路径为 `/_` 或 `/_/` → 服务端直接处理：入口页选择器（`?pick=<id>` 写
+  `dsh_relay_route` cookie 后 303 回原路径并保留其余参数；切换时会回收同来源 IP 的
+  在途手机连接，强制浏览器按新 cookie 重连）。配置了 `RELAY_PORTAL_PASSWORD` 时，
+  整个入口页先要求门户密码（POST 验证通过种 `dsh_relay_portal` cookie 30 天；
+  60s 内错 5 次锁 5 分钟）；未配置则不设门（向后兼容）；
+- 其余（含超限/超时/非 HTTP）→ 当作手机流，按上面优先级路由后整条透传。
 
 透传是纯字节搬运：不解析 Cookie、不改写内容、不知道 TLS 之外还有没有加密。
 

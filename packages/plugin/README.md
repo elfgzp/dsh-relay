@@ -1,7 +1,7 @@
 # dsh-relay（DSH 插件包）
 
 [dsh-relay](https://github.com/xiaohanqing/dsh-relay) 的 DSH 端插件：局域网扫码直连、
-外接隧道（frp / cloudflared / natapp / 自定义）或自建中继服务端，断线自动恢复。
+frp 隧道（启动前真实验证）或自建中继服务端，断线自动恢复。
 功能总览与快速上手见[主 README](../../README.md)。
 
 ```bash

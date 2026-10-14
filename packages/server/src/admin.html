@@ -188,6 +188,13 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
   <div class="row"><button id="domainSave">保存</button><button class="ghost" id="domainCancel">取消</button></div>
 </dialog>
 
+<dialog id="renameDlg">
+  <h2 style="margin:0 0 8px;font-size:1rem">修改显示名</h2>
+  <p class="hint">显示在手机入口页的选择列表和管理台里；留空 = 回退用客户端 ID。</p>
+  <input id="renameInput" style="width:100%;margin:10px 0" maxlength="64" placeholder="如 书房台式机">
+  <div class="row"><button id="renameSave">保存</button><button class="ghost" id="renameCancel">取消</button></div>
+</dialog>
+
 <div id="toast"></div>
 
 <script>
@@ -196,6 +203,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
   let view = null;          // 当前各客户端数据缓存
   let confirmFn = null;
   let domainTarget = null;
+  let renameTarget = null;
   let toastTimer = null;
 
   function toast(msg, ok = true){
@@ -301,7 +309,8 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
       const age = daysOld(c.issuedAt, 1);
       const rotateInfo = c.rotateDays > 0 ? ('每 ' + c.rotateDays + ' 天自动轮换' + (age != null ? '，已用 ' + age + ' 天' : '')) : '手动轮换';
       return '<div class="client">'
-        + '<div class="head"><b>' + esc(c.id) + '</b>'
+        + '<div class="head"><b>' + esc(c.name || c.id) + '</b>'
+        + (c.name ? '<span class="mono">' + esc(c.id) + '</span>' : '')
         + '<span class="pill ' + (c.connected ? 'on' : 'off') + '"><i></i>' + (c.connected ? '在线' : '离线') + '</span>'
         + (c.domain ? '<span class="mono">' + esc(c.domain) + '</span>' : '<span class="hint">默认 · 裸IP</span>')
         + '<span class="spacer"></span><span class="mono">密钥 ' + esc(c.tokenHint) + '</span></div>'
@@ -314,6 +323,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         + kv('密钥龄期', esc(rotateInfo))
         + '</div>'
         + '<div class="actions">'
+        + '<button class="ghost small" data-act="rename" data-id="' + esc(c.id) + '">改显示名</button>'
         + '<button class="ghost small" data-act="rotate" data-id="' + esc(c.id) + '">轮换密钥</button>'
         + '<button class="ghost small" data-act="domain" data-id="' + esc(c.id) + '" data-domain="' + esc(c.domain) + '">改域名</button>'
         + '<button class="danger small" data-act="remove" data-id="' + esc(c.id) + '">删除</button>'
@@ -325,7 +335,21 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
       if (act === 'rotate') b.onclick = () => askConfirm('轮换密钥', '确定轮换「' + id + '」的密钥串？旧密钥宽限 10 分钟，在线客户端会自动收到新密钥。', () => doRotate(id));
       if (act === 'remove') b.onclick = () => askConfirm('删除客户端', '确定删除「' + id + '」？它的隧道会立刻断开，密钥作废。', () => doRemove(id));
       if (act === 'domain') b.onclick = () => { domainTarget = id; $('domainInput').value = b.getAttribute('data-domain') || ''; $('domainDlg').showModal(); };
+      if (act === 'rename') b.onclick = () => {
+        // 显示名可含任意字符，不从 DOM 属性取（防注入），直接用 overview 缓存
+        const c = (view && view.clients || []).find((x) => x.id === id);
+        renameTarget = id; $('renameInput').value = (c && c.name) || ''; $('renameDlg').showModal();
+      };
     }
+  }
+
+  async function doRename(){
+    const { status, data } = await api('/__relay/admin/api/clients/rename', {
+      method: 'POST', body: JSON.stringify({ id: renameTarget, name: $('renameInput').value.trim() }),
+    });
+    $('renameDlg').close();
+    if (status === 200 && data.ok) { toast('显示名已更新'); refresh(); }
+    else toast(data.message || '更新失败', false);
   }
 
   async function doRotate(id){
@@ -419,6 +443,8 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
     else toast(data.message || '更新失败', false);
   };
   $('domainCancel').onclick = () => $('domainDlg').close();
+  $('renameSave').onclick = doRename;
+  $('renameCancel').onclick = () => $('renameDlg').close();
 
   refresh();
   loadEvents();

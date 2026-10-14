@@ -38,6 +38,20 @@ export function publicUrlFromServer(input) {
   } catch { return ''; }
 }
 
+/**
+ * 本机专属访问 URL：服务端支持入口页（hello.portal）时带上 pick，
+ * 扫哪台的二维码就进哪台；旧服务端 / 无 hello 快照时原样返回公网 URL。
+ * @param {string} publicUrl publicUrlFromServer 的结果（可空）
+ * @param {{portal?:boolean, client?:string}|null} [server] hello 快照
+ */
+export function relayAccessUrl(publicUrl, server) {
+  const base = String(publicUrl ?? '').replace(/\/+$/, '');
+  if (!base) return '';
+  return server?.portal && server?.client
+    ? `${base}/_/?pick=${encodeURIComponent(String(server.client))}`
+    : base;
+}
+
 /** ws(s):// base → http(s):// base（HTTP API 用：enroll 等）。 */
 export function httpBaseFromServer(input) {
   const base = normalizeServerUrl(input);
@@ -194,7 +208,7 @@ export class RelayClient {
       let msg;
       try { msg = JSON.parse(String(raw)); } catch { return; }
       if (msg.type === 'pong') this.lastPong = Date.now();
-      else if (msg.type === 'hello') this.server = { name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client };
+      else if (msg.type === 'hello') this.server = { name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client, portal: msg.portal === true };
       else if (msg.type === 'stats') this.server = { ...this.server, phone: msg.phone, idle: msg.idle, uptime: msg.uptime };
       else if (msg.type === 'rotate' && typeof msg.token === 'string' && msg.token.length >= 16 && !tokenEqualStr(msg.token, this.token)) {
         // 服务端轮换密钥：持久化新密钥并用它重建全部连接（旧 token 有 10 分钟宽限兜底）

@@ -143,6 +143,11 @@ function phoneAgent(hostOverride) {
 }
 
 describe('dsh-relay 端到端', () => {
+  test('hello 快照携带 portal 标记与 client id（入口页能力）', () => {
+    assert.equal(client.server?.portal, true);
+    assert.equal(client.server?.client, 'default');
+  });
+
   test('未认证请求 → 401/登录页', async () => {
     const phone = phoneAgent();
     const res = await phone.request('GET', '/api/json');

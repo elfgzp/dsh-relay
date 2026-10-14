@@ -112,6 +112,7 @@ describe('多客户端路由', () => {
     const pa = pluginConnect(PORT_M, TOKEN_A);
     const helloA = await pa.hello;
     assert.equal(helloA.client, 'alpha');
+    assert.equal(helloA.portal, true, 'hello 应携带入口页能力标记');
     const pb = pluginConnect(PORT_M, TOKEN_B);
     const helloB = await pb.hello;
     assert.equal(helloB.client, 'default');
@@ -154,7 +155,7 @@ describe('多客户端路由', () => {
     assert.equal(typeof s.uptime, 'number');
   });
 
-  test('无默认客户端时未匹配 Host → 421（纯域名实例）', async () => {
+  test('无默认客户端时未匹配 Host → 入口页选择器（替代旧 421）', async () => {
     const res = await new Promise((resolve) => {
       const s = net.connect(PORT_D, '127.0.0.1');
       let buf = Buffer.alloc(0);
@@ -164,7 +165,10 @@ describe('多客户端路由', () => {
       s.on('close', () => { clearTimeout(timer); resolve(buf.toString('latin1')); });
       s.on('connect', () => s.write(`GET / HTTP/1.1\r\nHost: not-only.test\r\nConnection: close\r\n\r\n`));
     });
-    assert.ok(res.includes('421'), res);
+    assert.ok(res.includes('200 OK'), res);
+    const text = Buffer.from(res, 'latin1').toString('utf8');
+    assert.ok(text.includes('选择要访问的电脑'), text);
+    assert.ok(text.includes('only'), text);
   });
 
   test('裸 IP（无 Host 头信息）落到默认客户端', async () => {
@@ -172,6 +176,79 @@ describe('多客户端路由', () => {
       `GET / HTTP/1.1\r\nHost: 192.168.31.70\r\nConnection: close\r\n\r\n`, { timeoutMs: 8000 });
     // 默认客户端(default)没有空闲池 → 503 而不是 421，说明路由到了默认客户端
     assert.ok(res.includes('503'), res);
+  });
+});
+
+// 双默认实例：两台都不带 domain → 裸地址访问必须回入口页（不能静默选第一台）
+describe('入口页路由（portal）', () => {
+  const PORT_P = 13630;
+  let relayP;
+  before(async () => {
+    relayP = createRelayServer({
+      port: PORT_P, host: '127.0.0.1',
+      clients: [{ id: 'one', token: TOKEN_A }, { id: 'two', token: TOKEN_B }],
+    });
+    await relayP.listen();
+  });
+  after(async () => { await relayP.close(); });
+
+  test('pick 记住选择：303 + set-cookie + 保留其余 query（token 等）', async () => {
+    const res = await rawExchange(`GET /_/?pick=alpha&token=pin1234 HTTP/1.1\r\nHost: dshrelay.test\r\nConnection: close\r\n\r\n`);
+    assert.ok(res.includes('303 See Other'), res);
+    assert.ok(res.includes('dsh_relay_route=alpha'), res);
+    assert.ok(res.includes('location: /?token=pin1234'), res);
+  });
+
+  test('GET /_/ 返回选择页，列出全部客户端（在线状态 + 默认标记）', async () => {
+    const res = await rawExchange(`GET /_/ HTTP/1.1\r\nHost: dshrelay.test\r\nConnection: close\r\n\r\n`);
+    assert.ok(res.includes('200 OK'), res);
+    const text = Buffer.from(res, 'latin1').toString('utf8');
+    assert.ok(text.includes('选择要访问的电脑'), text);
+    assert.ok(text.includes('/_/?pick=alpha'), text);
+    assert.ok(text.includes('/_/?pick=default'), text);
+  });
+
+  test('双默认候选 + 无 cookie → 选择页（不静默选第一台）', async () => {
+    const res = await new Promise((resolve) => {
+      const s = net.connect(PORT_P, '127.0.0.1');
+      let buf = Buffer.alloc(0);
+      const timer = setTimeout(() => { s.destroy(); resolve(buf.toString('latin1')); }, 3000);
+      s.on('data', (d) => { buf = Buffer.concat([buf, d]); });
+      s.on('error', () => { clearTimeout(timer); resolve(buf.toString('latin1')); });
+      s.on('close', () => { clearTimeout(timer); resolve(buf.toString('latin1')); });
+      s.on('connect', () => s.write(`GET / HTTP/1.1\r\nHost: whatever.test\r\nConnection: close\r\n\r\n`));
+    });
+    const text = Buffer.from(res, 'latin1').toString('utf8');
+    assert.ok(text.includes('选择要访问的电脑'), text);
+  });
+
+  test('cookie 路由：dsh_relay_route 指向谁就进谁的池', async () => {
+    const pa = pluginConnect(PORT_M, TOKEN_A);
+    const helloA = await pa.hello;
+    await pa.ready;
+    await waitIdle(relayM, 'alpha', 1);
+    assert.equal(helloA.client, 'alpha');
+    serveViaData(pa.dataSockets[0], 'alpha-cookie-marker');
+    const res = await rawExchange(
+      `GET / HTTP/1.1\r\nHost: other.test\r\nCookie: dsh_relay_route=alpha\r\nConnection: close\r\n\r\n`, { timeoutMs: 5000 });
+    assert.ok(res.includes('alpha-cookie-marker'), res);
+  });
+
+  test('域名优先于 cookie：Host 匹配 domain 时无视 cookie', async () => {
+    const pa = pluginConnect(PORT_M, TOKEN_A);
+    await pa.hello; await pa.ready;
+    await waitIdle(relayM, 'alpha', 1);
+    serveViaData(pa.dataSockets[0], 'alpha-domain-marker');
+    const res = await rawExchange(
+      `GET / HTTP/1.1\r\nHost: alpha.test\r\nCookie: dsh_relay_route=default\r\nConnection: close\r\n\r\n`, { timeoutMs: 5000 });
+    assert.ok(res.includes('alpha-domain-marker'), res);
+  });
+
+  test('cookie 指向不存在的客户端 → 选择页（不静默改道）', async () => {
+    const res = await rawExchange(
+      `GET / HTTP/1.1\r\nHost: other.test\r\nCookie: dsh_relay_route=ghost\r\nConnection: close\r\n\r\n`, { timeoutMs: 5000 });
+    const text = Buffer.from(res, 'latin1').toString('utf8');
+    assert.ok(text.includes('选择要访问的电脑'), text);
   });
 });
 

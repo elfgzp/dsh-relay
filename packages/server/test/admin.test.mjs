@@ -142,3 +142,57 @@ describe('页面增删客户端', () => {
     assert.equal((await res.json()).error, 'last-client');
   });
 });
+
+describe('客户端改名', () => {
+  test('rename：overview 返回 name、文件回写、入口页展示显示名', async () => {
+    const res = await fetch(`${base}/__relay/admin/api/clients/rename`, {
+      method: 'POST', headers: { cookie }, body: JSON.stringify({ id: 'home', name: '书房台式机' }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, name: '书房台式机' });
+
+    const overview = await (await fetch(`${base}/__relay/admin/api/overview`, { headers: { cookie } })).json();
+    assert.equal(overview.clients[0].name, '书房台式机');
+
+    const persisted = JSON.parse(readFileSync(clientsFile, 'utf8'));
+    assert.equal(persisted.clients[0].name, '书房台式机');
+
+    // 入口页选择列表：显示名优先于 ID（此客户端无 identity 上报，否则回退 hostname）
+    const portal = await fetch(`http://127.0.0.1:${PORT}/_/`);
+    assert.equal(portal.status, 200);
+    const html = await portal.text();
+    assert.ok(html.includes('书房台式机'), '入口页应显示自定义名称');
+    assert.ok(html.includes('ID home'), '与 ID 不同时应附注原始 ID');
+  });
+
+  test('rename：清空 = 回退用 ID，且文件里不再落 name 字段', async () => {
+    const res = await fetch(`${base}/__relay/admin/api/clients/rename`, {
+      method: 'POST', headers: { cookie }, body: JSON.stringify({ id: 'home', name: '   ' }),
+    });
+    assert.equal(res.status, 200);
+    const overview = await (await fetch(`${base}/__relay/admin/api/overview`, { headers: { cookie } })).json();
+    assert.equal(overview.clients[0].name, '');
+    const persisted = JSON.parse(readFileSync(clientsFile, 'utf8'));
+    assert.ok(!('name' in persisted.clients[0]), '空名不应写入文件');
+  });
+
+  test('rename：超长截断到 64 字符', async () => {
+    const long = '名'.repeat(100);
+    const res = await fetch(`${base}/__relay/admin/api/clients/rename`, {
+      method: 'POST', headers: { cookie }, body: JSON.stringify({ id: 'home', name: long }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).name.length, 64);
+    await fetch(`${base}/__relay/admin/api/clients/rename`, {
+      method: 'POST', headers: { cookie }, body: JSON.stringify({ id: 'home', name: '' }),
+    });
+  });
+
+  test('rename：不存在的客户端 404', async () => {
+    const res = await fetch(`${base}/__relay/admin/api/clients/rename`, {
+      method: 'POST', headers: { cookie }, body: JSON.stringify({ id: 'ghost', name: 'x' }),
+    });
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error, 'no-such-client');
+  });
+});

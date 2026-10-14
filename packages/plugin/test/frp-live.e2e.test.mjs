@@ -13,6 +13,8 @@ import net from 'node:net';
 
 import { createRelayProxy } from '../src/proxy.mjs';
 import { createTunnelManager } from '../src/tunnel.mjs';
+import { validateFrp } from '../src/tunnels/frp.mjs';
+import { freeLoopbackPort } from '../src/tunnels/resolve-bin.mjs';
 
 const FRP_BIN = process.env.FRP_BIN ?? '';
 
@@ -84,16 +86,32 @@ describe('frp live e2e', { skip: !FRP_BIN && 'FRP_BIN not set (real frpc/frps bi
       auth: { sessionKey: 'live', getPin: () => '12345678', isProtected: () => true },
       tunnelPort: 0,
     });
-    // 3. 真实 frpc 经适配器跑起来
+    // 3. 真实验证（探针）：错误 token 必须失败；正确 token 必须 ok 并发现公网 URL
+    const vDir = join(work, 'validate');
+    const adminPort = await freeLoopbackPort();
+    const vBad = await validateFrp({
+      bin: frpc, config: { serverAddr: `127.0.0.1:${FRPS_PORT}`, token: 'wrong-token-aaaa' },
+      localPort: proxy.tunnelPort, dir: vDir, adminPort,
+    });
+    assert.equal(vBad.ok, false, `错误 token 应验证失败，实际：${JSON.stringify(vBad)}`);
+    assert.match(vBad.detail, /登录|login|token/i);
+    const vOk = await validateFrp({
+      bin: frpc, config: { serverAddr: `127.0.0.1:${FRPS_PORT}`, token: TOKEN },
+      localPort: proxy.tunnelPort, dir: vDir, adminPort,
+    });
+    assert.equal(vOk.ok, true, `正确 token 应验证通过，实际：${JSON.stringify(vOk)}`);
+    assert.match(vOk.url, /^http:\/\/127\.0\.0\.1:\d+$/, '验证应从 admin API 发现分配的远程端口');
+
+    // 4. 真实 frpc 经适配器跑起来
     manager = createTunnelManager({ home: work, localPort: proxy.tunnelPort, log: { info: () => {}, warn: () => {} } });
     const snap = await manager.start({
       tool: 'frp',
-      config: { binPath: frpc, serverAddr: '127.0.0.1', serverPort: FRPS_PORT, token: TOKEN, proxyType: 'tcp', remotePort: REMOTE_PORT },
+      config: { binPath: frpc, serverAddr: `127.0.0.1:${FRPS_PORT}`, token: TOKEN, remotePort: REMOTE_PORT },
     });
     assert.equal(snap.phase, 'running');
     assert.equal(snap.publicUrl, `http://127.0.0.1:${REMOTE_PORT}`);
 
-    // 4. 公网口 → 应是 PIN 登录页（真实 frps 转发到注入端口 → 强制公网 PIN）
+    // 5. 公网口 → 应是 PIN 登录页（真实 frps 转发到注入端口 → 强制公网 PIN）
     let page = null;
     const t0 = Date.now();
     for (;;) {
@@ -108,7 +126,7 @@ describe('frp live e2e', { skip: !FRP_BIN && 'FRP_BIN not set (real frpc/frps bi
     const ok = await httpGet(REMOTE_PORT, `/?token=12345678`);
     assert.match(ok.body, /upstream-ok path=\//);
 
-    // 5. stop → frpc 进程组必须被收割
+    // 6. stop → frpc 进程组必须被收割
     const pid = manager.snapshot().pid;
     manager.stop();
     await new Promise((r) => setTimeout(r, 300));

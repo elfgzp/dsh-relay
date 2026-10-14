@@ -116,30 +116,35 @@ export function setAccessMode(mode) {
   return mode;
 }
 
-// ---- 外接隧道配置 ----
-// 形如 { tool: 'frp'|'cloudflared'|'natapp'|'custom', binPath: '', config: { 每工具字段 } }
-// 密钥（frp token / natapp authtoken）随 settings.json 0600 落盘，与 relayToken 同级保护。
-const TOOLS = new Set(['frp', 'cloudflared', 'natapp', 'custom']);
+// ---- 外接隧道配置（只有 frp 一种） ----
+// 形如 { tool: 'frp', binPath: '', config: { serverAddr, token, remotePort? } }
+// 密钥（frp token）随 settings.json 0600 落盘，与 relayToken 同级保护。
+// 0.4.x 及更早版本可能存过 cloudflared/natapp/custom 或 http/https 形态字段——
+// 读取时一律收敛到 frp 表单字段，未知字段丢弃，serverPort 并入地址（缺端口时）。
+const TOOL = 'frp';
+const FRP_FIELDS = new Set(['serverAddr', 'serverPort', 'token', 'remotePort', 'tlsDisable', 'useEncryption']);
 export function tunnelConfig() {
   const t = read().tunnel;
-  if (!t || typeof t !== 'object') return { tool: 'frp', binPath: '', config: {} };
-  return {
-    tool: TOOLS.has(t.tool) ? t.tool : 'frp',
-    binPath: typeof t.binPath === 'string' ? t.binPath : '',
-    config: t.config && typeof t.config === 'object' ? t.config : {},
-  };
+  const raw = t && typeof t === 'object' ? t : {};
+  const cfgIn = raw.config && typeof raw.config === 'object' ? raw.config : {};
+  const config = {};
+  for (const [k, v] of Object.entries(cfgIn)) {
+    if (FRP_FIELDS.has(k) && v !== null && v !== undefined && v !== '') config[k] = v;
+  }
+  return { tool: TOOL, binPath: typeof raw.binPath === 'string' ? raw.binPath : '', config };
 }
-export function setTunnelConfig({ tool, binPath, config } = {}) {
-  if (tool !== undefined && !TOOLS.has(tool)) throw new Error(`未知隧道工具 | unknown tunnel tool: ${tool}`);
+export function setTunnelConfig({ binPath, config } = {}) {
   const cur = tunnelConfig();
   const s = read();
   const next = {
-    tool: tool ?? cur.tool,
+    tool: TOOL,
     binPath: binPath !== undefined ? String(binPath ?? '').trim() : cur.binPath,
     config: { ...cur.config, ...(config && typeof config === 'object' ? config : {}) },
   };
-  // config 里显式传 null 表示删除该字段
-  for (const [k, v] of Object.entries(next.config)) if (v === null) delete next.config[k];
+  // config 里显式传 null 表示删除该字段；非 frp 白名单字段一律拒收（防止旧客户端写入已废弃形态）
+  for (const [k, v] of Object.entries(next.config)) {
+    if (v === null || v === undefined || v === '' || !FRP_FIELDS.has(k)) delete next.config[k];
+  }
   s.tunnel = next;
   write(s);
   return next;

@@ -36,6 +36,7 @@ const defaults = {
   settingsFile: (process.env.RELAY_SETTINGS_FILE ?? '').trim(), // 管理台可改配置的持久化
   rotateDays: Number(process.env.RELAY_ROTATE_DAYS ?? 30),       // 密钥自动轮换周期（0=关）
   enrollCode: (process.env.RELAY_ENROLL_CODE ?? '').trim(),      // 非空 = 申请需邀请码
+  portalPassword: (process.env.RELAY_PORTAL_PASSWORD ?? '').trim(), // 非空 = 入口页需门户密码
   tlsCert: (process.env.RELAY_TLS_CERT ?? '').trim(),
   tlsKey: (process.env.RELAY_TLS_KEY ?? '').trim(),
   poolHint: Number(process.env.RELAY_POOL_HINT ?? 8), // 建议插件维持的池大小（hello 里带给插件）
@@ -50,7 +51,7 @@ function tokenEqual(a, b) {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-/** 解析并校验客户端注册表。返回 [{id, token, domain}]（domain 归一为小写无端口）。 */
+/** 解析并校验客户端注册表。返回 [{id, token, domain, name}]（domain 归一为小写无端口；name 为可选显示名）。 */
 export function normalizeClients(raw) {
   if (!Array.isArray(raw) || raw.length === 0) throw new Error('客户端注册表为空');
   const seenId = new Set();
@@ -60,6 +61,7 @@ export function normalizeClients(raw) {
     const id = String(c?.id ?? '').trim();
     const token = String(c?.token ?? '').trim();
     const domain = String(c?.domain ?? '').trim().toLowerCase().replace(/:\d+$/, '');
+    const name = String(c?.name ?? '').trim().slice(0, 64);
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) throw new Error(`clients[${i}].id 非法: "${id}"`);
     if (token.length < 16) throw new Error(`clients[${i}].token 太短（至少 16 字符）`);
     if (seenId.has(id)) throw new Error(`clients[${i}].id 重复: ${id}`);
@@ -69,7 +71,7 @@ export function normalizeClients(raw) {
       seenDomain.add(domain);
     }
     seenId.add(id); seenToken.add(token);
-    const out = { id, token, domain };
+    const out = { id, token, domain, name };
     if (Number.isFinite(c?.issuedAt)) out.issuedAt = c.issuedAt; // 密钥签发时间（自动轮换用）
     return out;
   });
@@ -130,16 +132,24 @@ export function createRelayServer(overrides = {}) {
     console.log(new Date().toISOString(), ...args);
   }
 
-  // 按域名找默认客户端（无 domain 的第一个；注册表保证最多提示一次歧义）
-  const defaultSession = () => {
-    for (const s of sessions.values()) if (!s.domain) return s;
-    return null;
+  // ---------- 手机流量路由 ----------
+  // 优先级：Host 域名匹配 → 入口页记住的选择（cookie）→ 唯一默认客户端（无 domain）。
+  // 多台默认候选 / cookie 指向已删除的客户端 → 返回 null（服务端回入口页让用户选）。
+  const ROUTE_COOKIE = 'dsh_relay_route';
+  const routeFromCookie = (cookieHeader) => {
+    const m = /(?:^|;\s*)dsh_relay_route=([A-Za-z0-9._-]{1,64})/.exec(String(cookieHeader ?? ''));
+    return m ? m[1] : '';
   };
-  const resolveByHost = (host) => {
+  const resolvePhoneRoute = (host, cookieHeader) => {
     const h = String(host ?? '').trim().toLowerCase().replace(/:\d+$/, '');
-    if (!h) return defaultSession();
-    for (const s of sessions.values()) if (s.domain && s.domain === h) return s;
-    return defaultSession();
+    if (h) {
+      const byDomain = [...sessions.values()].find((s) => s.domain && s.domain === h);
+      if (byDomain) return byDomain;
+    }
+    const picked = routeFromCookie(cookieHeader);
+    if (picked) return sessions.get(picked) ?? null; // cookie 指向已删客户端 → 不许静默改道，回入口页
+    const defaults = [...sessions.values()].filter((s) => !s.domain);
+    return defaults.length === 1 ? defaults[0] : null;
   };
   const resolveByToken = (t) => {
     const now = Date.now();
@@ -320,6 +330,7 @@ export function createRelayServer(overrides = {}) {
       if (cur) {
         cur.token = c.token;
         cur.domain = c.domain;
+        cur.name = c.name;
         if (Number.isFinite(c.issuedAt)) cur.issuedAt = c.issuedAt;
       } else {
         sessions.set(c.id, {
@@ -348,6 +359,7 @@ export function createRelayServer(overrides = {}) {
       clients: registry.map((c) => ({
         id: c.id, token: c.token, issuedAt: c.issuedAt,
         ...(c.domain ? { domain: c.domain } : {}),
+        ...(c.name ? { name: c.name } : {}),
       })),
     }, null, 2);
     writeFileSync(`${cfg.clientsFile}.tmp`, `${body}\n`, { mode: 0o600 });
@@ -402,7 +414,7 @@ export function createRelayServer(overrides = {}) {
     try { return JSON.parse(text || '{}'); } catch { return null; }
   }
   function cloneRegistry() {
-    return registry.map((c) => ({ id: c.id, token: c.token, domain: c.domain, issuedAt: c.issuedAt }));
+    return registry.map((c) => ({ id: c.id, token: c.token, domain: c.domain, name: c.name, issuedAt: c.issuedAt }));
   }
 
   async function adminRequest(req, res) {
@@ -491,6 +503,7 @@ export function createRelayServer(overrides = {}) {
           const s = sessions.get(c.id);
           return {
             id: c.id,
+            name: c.name || '',
             domain: c.domain,
             connected: !!s?.ctl,
             phone: s?.phoneConns.size ?? 0,
@@ -649,6 +662,26 @@ export function createRelayServer(overrides = {}) {
       json(res, 200, { ok: true });
       return;
     }
+    if (p === '/__relay/admin/api/clients/rename' && req.method === 'POST') {
+      if (!adminMutable) { json(res, 400, { ok: false, error: 'not-mutable', message: '需以 RELAY_CLIENTS_FILE 方式启动才能修改显示名' }); return; }
+      const body = parseJsonSafe(await readBody(req));
+      const s = sessions.get(String(body?.id ?? ''));
+      if (!s) { json(res, 404, { ok: false, error: 'no-such-client' }); return; }
+      const name = String(body?.name ?? '').trim().slice(0, 64);
+      const prev = cloneRegistry();
+      try {
+        applyRegistry(prev.map((c) => (c.id === s.id ? { ...c, name } : c)));
+        persistClients();
+      } catch (e) {
+        applyRegistry(prev);
+        json(res, 500, { ok: false, error: 'persist-failed', message: e.message });
+        return;
+      }
+      log(`admin: client "${s.id}" renamed to "${name || '(id)'}"`);
+      pushEvent('clients', name ? `客户端「${s.id}」显示名改为「${name}」` : `客户端「${s.id}」显示名已清除（回退用 ID）`);
+      json(res, 200, { ok: true, name });
+      return;
+    }
     if (p === '/__relay/admin/api/clients/remove' && req.method === 'POST') {
       if (!adminMutable) { json(res, 400, { ok: false, error: 'not-mutable', message: '需以 RELAY_CLIENTS_FILE 方式启动才能在页面增删客户端' }); return; }
       const body = parseJsonSafe(await readBody(req));
@@ -703,7 +736,7 @@ export function createRelayServer(overrides = {}) {
       try { s.ctl.close(4000, 'replaced'); } catch { /* 忽略 */ }
     }
     s.ctl = ws;
-    ws.send(JSON.stringify({ type: 'hello', server: `dsh-relay-server/${PKG_VERSION}`, protocol: 1, client: s.id, pool: settings.poolHint }));
+    ws.send(JSON.stringify({ type: 'hello', server: `dsh-relay-server/${PKG_VERSION}`, protocol: 1, client: s.id, pool: settings.poolHint, portal: true }));
     // 客户端还在用旧 token（轮换推送丢了）：立刻补发新密钥，形成闭环
     if (usedGrace) ctlSend(s, { type: 'rotate', token: s.token });
     ctlSend(s, { type: 'stats', ...clientStats(s) });
@@ -846,6 +879,215 @@ export function createRelayServer(overrides = {}) {
     socket.on('close', teardown);
   }
 
+  // ---------- 入口页（多客户端选择器） ----------
+  function escapeHtml(v) {
+    return String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  function portalResponse() {
+    const rows = registry.map((c) => {
+      const online = !!c.ctl;
+      // 展示优先级：管理台设置的显示名 > 客户端上报的 hostname > 客户端 ID
+      const name = c.name || c.identity?.hostname || c.id;
+      const meta = [c.domain ? `域名 ${c.domain}` : '默认（裸地址直达）',
+        name !== c.id ? `ID ${c.id}` : '', c.identity?.os || '', online ? '在线' : '离线']
+        .filter(Boolean).join(' · ');
+      const style = online ? '' : ' style="opacity:.45"';
+      return `<a class="row"${style} href="/_/?pick=${encodeURIComponent(c.id)}">` +
+        `<span class="dot${online ? ' on' : ''}"></span>` +
+        `<span class="t"><b>${escapeHtml(name)}</b><small>${escapeHtml(meta)}</small></span></a>`;
+    }).join('');
+    const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">` +
+      `<meta name="viewport" content="width=device-width,initial-scale=1">` +
+      `<title>DSH Relay · 选择电脑</title><style>` +
+      `body{font-family:system-ui,-apple-system,sans-serif;background:#f1f3f4;color:#202124;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}` +
+      `@media (prefers-color-scheme:dark){body{background:#101418;color:#e8eaed}a.row{background:#1b2129!important;border-color:#2a313b!important}.t small{color:#9aa0a6!important}}` +
+      `.box{width:min(420px,92vw);padding:28px 22px}.box h1{font-size:17px;margin:0 0 4px}.box p{opacity:.6;font-size:13px;margin:0 0 18px}` +
+      `a.row{display:flex;gap:12px;align-items:center;background:#fff;border:1px solid #dadce0;border-radius:12px;padding:14px;margin-bottom:10px;text-decoration:none;color:inherit}` +
+      `.dot{width:9px;height:9px;border-radius:50%;background:#9aa0a6;flex:none}.dot.on{background:#1e8e3e}` +
+      `.t{display:flex;flex-direction:column;gap:2px;min-width:0}.t b{font-size:14px}.t small{opacity:.6;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}` +
+      `</style></head><body><div class="box">` +
+      `<h1>选择要访问的电脑</h1><p>选择后会记住，下次打开直接进入；随时回到本页（地址后加 /_/）可切换。</p>${rows}</div></body></html>`;
+    return `HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`;
+  }
+
+  /** 入口页切换机器：回收该来源 IP 的在途手机连接，浏览器会自动按新 cookie 重连重路由。 */
+  function closePhoneConnsByIp(ip) {
+    if (!ip || ip === 'unknown') return;
+    for (const s of sessions.values()) {
+      for (const conn of [...s.phoneConns.values()]) {
+        if (conn.peer?.remoteAddress === ip) {
+          try { conn.ws.close(1001, 'switched'); } catch { /* 忽略 */ }
+          try { conn.peer.destroy(); } catch { /* 忽略 */ }
+        }
+      }
+    }
+  }
+
+  // ---------- 入口页门户密码（RELAY_PORTAL_PASSWORD 非空即启用） ----------
+  // 保护 /_/ 选择器与 ?pick= 专属链接：先输一次门户密码（种 30 天 cookie），
+  // 再落到机器选择 / 直接进入。失败限速与独立管理面一致：60s 内 5 次 → 锁 5 分钟。
+  const portalPassword = cfg.portalPassword;
+  const PORTAL_COOKIE = 'dsh_relay_portal';
+  const portalCookieValue = portalPassword
+    ? crypto.createHash('sha256').update(`dsh-relay-portal|${portalPassword}`).digest('hex')
+    : '';
+  const portalFails = new Map();
+  function portalLockCheck(ip) {
+    const rec = portalFails.get(ip);
+    if (rec?.lockedUntil > Date.now()) return { locked: true, retryAfter: Math.ceil((rec.lockedUntil - Date.now()) / 1000) };
+    return { locked: false, retryAfter: 0 };
+  }
+  function recordPortalFail(ip) {
+    const now = Date.now();
+    let rec = portalFails.get(ip);
+    if (!rec || now - rec.windowStart > 60_000) rec = { count: 0, windowStart: now, lockedUntil: 0 };
+    rec.count += 1;
+    if (rec.count >= 5) rec.lockedUntil = now + 300_000;
+    portalFails.set(ip, rec);
+    if (portalFails.size > 1000) {
+      for (const [k, v] of portalFails) if (now - v.windowStart > 600_000) portalFails.delete(k);
+    }
+  }
+  function portalAuthed(cookieHeader) {
+    if (!portalPassword) return true; // 未配置门户密码 = 不设门（向后兼容）
+    const m = new RegExp(`(?:^|;\\s*)${PORTAL_COOKIE}=([a-f0-9]{64})`).exec(String(cookieHeader ?? ''));
+    return !!m && tokenEqual(m[1], portalCookieValue);
+  }
+
+  function portalLoginForm(pick, params, errMsg) {
+    const hidden = [];
+    if (pick) hidden.push(`<input type="hidden" name="pick" value="${escapeHtml(pick)}">`);
+    for (const [k, v] of (params ?? new URLSearchParams())) {
+      if (k === 'pick' || k === 'p') continue;
+      hidden.push(`<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`);
+    }
+    const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">` +
+      `<meta name="viewport" content="width=device-width,initial-scale=1">` +
+      `<title>DSH Relay · 访问验证</title><style>` +
+      `body{font-family:system-ui,-apple-system,sans-serif;background:#f1f3f4;color:#202124;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}` +
+      `@media (prefers-color-scheme:dark){body{background:#101418;color:#e8eaed}form{background:#1b2129!important;border-color:#2a313b!important}p.err{color:#f28b82!important}}` +
+      `form{width:min(320px,90vw);background:#fff;border:1px solid #dadce0;border-radius:14px;padding:26px 22px;text-align:center}` +
+      `h1{font-size:16px;margin:0 0 6px}p.hint{opacity:.6;font-size:13px;margin:0 0 16px}p.err{color:#c5221f;font-size:13px;margin:0 0 10px}` +
+      `input[type=password]{width:100%;box-sizing:border-box;padding:10px;font-size:16px;border:1px solid #dadce0;border-radius:8px;margin-bottom:14px}` +
+      `button{width:100%;padding:10px;font-size:15px;background:#1a73e8;color:#fff;border:0;border-radius:8px}` +
+      `</style></head><body>` +
+      `<form method="post" action="/_/"><h1>🔒 DSH Relay</h1>` +
+      `<p class="hint">此入口受访问密码保护，请输入门户密码 | This entry is protected</p>` +
+      `${errMsg ? `<p class="err">${escapeHtml(errMsg)}</p>` : ''}` +
+      `${hidden.join('')}` +
+      `<input type="password" name="p" autocomplete="current-password" autofocus required>` +
+      `<button type="submit">进入 | Enter</button></form></body></html>`;
+    return `HTTP/1.1 401 Unauthorized\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`;
+  }
+
+  /** 入口页 POST 登录：嗅探只保证头部，正文在此继续收（≤4KB、3s，有界）。 */
+  function readPortalBody(socket, buf) {
+    return new Promise((resolve) => {
+      const idx = buf.indexOf('\r\n\r\n');
+      const head = (idx >= 0 ? buf.subarray(0, idx) : buf).toString('latin1');
+      const cl = Math.min(Number(/content-length:[ \t]*(\d+)/i.exec(head)?.[1] ?? 0), 4096);
+      let data = idx >= 0 ? buf.subarray(idx + 4) : Buffer.alloc(0);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        socket.off('data', onData);
+        resolve(data.toString('utf8'));
+      };
+      const onData = (chunk) => {
+        data = Buffer.concat([data, chunk]);
+        if (data.length >= cl) finish();
+      };
+      const timer = setTimeout(finish, 3000);
+      timer.unref?.();
+      socket.on('data', onData);
+      socket.once('close', finish);
+      socket.once('error', finish);
+      if (data.length >= cl) finish();
+    });
+  }
+
+  function handlePortal(socket, buf, ip) {
+    socket.on('error', () => { try { socket.destroy(); } catch { /* 忽略 */ } });
+    const idx = buf.indexOf('\r\n\r\n');
+    const head = (idx >= 0 ? buf.subarray(0, idx) : buf).toString('latin1');
+    let target = '/';
+    try {
+      const m = /^([A-Z]+) (\S+)/.exec(head.split('\r\n')[0] ?? '');
+      target = m?.[2] ?? '/';
+    } catch { /* 保持默认 */ }
+    const qIdx = target.indexOf('?');
+    const params = new URLSearchParams(qIdx >= 0 ? target.slice(qIdx + 1) : '');
+    const pick = params.get('pick') ?? '';
+    const isPost = /^POST /i.test(head.split('\r\n')[0] ?? '');
+    const cookieHeader = /^cookie:[ \t]*(.+)$/im.exec(head)?.[1] ?? '';
+
+    // —— 门户密码门 ——
+    if (!portalAuthed(cookieHeader)) {
+      const lock = portalLockCheck(ip);
+      if (lock.locked) {
+        pushEvent('portal', `入口页密码尝试被限速（${ip}，剩余 ${lock.retryAfter}s）`);
+        replyRaw(socket, `HTTP/1.1 429 Too Many Requests\r\nretry-after: ${lock.retryAfter}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+        return;
+      }
+      void (async () => {
+        const bodyParams = new URLSearchParams(await readPortalBody(socket, buf));
+        const submitted = bodyParams.get('p') ?? '';
+        if (submitted && tokenEqual(submitted, portalPassword)) {
+          portalFails.delete(ip);
+          // pick/token 等在 POST 正文里（表单隐藏域），URL query 兜底
+          const effPick = bodyParams.get('pick') || pick;
+          const s = effPick ? sessions.get(effPick) : null;
+          const cookies = [`${PORTAL_COOKIE}=${portalCookieValue}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax`];
+          let loc = '/_/';
+          if (s) {
+            bodyParams.delete('pick'); bodyParams.delete('p');
+            const rest = bodyParams.toString();
+            loc = `/${rest ? `?${rest}` : ''}`;
+            cookies.push(`${ROUTE_COOKIE}=${s.id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax`);
+            closePhoneConnsByIp(ip);
+            pushEvent('portal', `入口页密码通过并选择客户端「${s.id}」（${ip}）`);
+          } else {
+            pushEvent('portal', `入口页密码通过（${ip}）`);
+          }
+          replyRaw(socket,
+            `HTTP/1.1 303 See Other\r\nlocation: ${loc}\r\n` +
+            `set-cookie: ${cookies.join('\r\nset-cookie: ')}\r\n` +
+            `connection: close\r\ncontent-length: 0\r\n\r\n`);
+          return;
+        }
+        if (submitted) {
+          recordPortalFail(ip);
+          pushEvent('portal', `入口页密码错误（${ip}）`);
+        }
+        const lock2 = portalLockCheck(ip);
+        // 表单重渲染：POST 用正文参数还原隐藏域，GET 用 URL 参数
+        const formParams = isPost ? bodyParams : params;
+        replyRaw(socket, portalLoginForm(formParams.get('pick') ?? '', formParams, submitted ? (lock2.locked ? `尝试过于频繁，请 ${lock2.retryAfter}s 后再试` : '密码错误，请重试 | Wrong password') : ''));
+      })();
+      return;
+    }
+
+    // —— 已通过门户（或未启用密码）：原选择逻辑 ——
+    const s = pick ? sessions.get(pick) : null;
+    if (!s) {
+      // 无 / 无效 pick：展示选择页
+      replyRaw(socket, portalResponse());
+      return;
+    }
+    params.delete('pick');
+    const rest = params.toString();
+    // 换机器：先回收同源旧连接再 303（浏览器重连时会带上新 cookie，按新选择路由）
+    closePhoneConnsByIp(ip);
+    pushEvent('portal', `入口页选择客户端「${s.id}」（${ip}）`);
+    replyRaw(socket,
+      `HTTP/1.1 303 See Other\r\nlocation: /${rest ? `?${rest}` : ''}\r\n` +
+      `set-cookie: ${ROUTE_COOKIE}=${s.id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax\r\n` +
+      `connection: close\r\ncontent-length: 0\r\n\r\n`);
+  }
+
   // ---------- 嗅探分流 ----------
   const SNIFF_MAX = 32 * 1024;
   const SNIFF_TIMEOUT_MS = 10_000;
@@ -853,9 +1095,10 @@ export function createRelayServer(overrides = {}) {
   function sniffAndRoute(socket) {
     state.inbound.add(socket);
     socket.on('close', () => state.inbound.delete(socket));
+    const ip = socket.remoteAddress ?? 'unknown';
     let buf = Buffer.alloc(0);
     let done = false;
-    const finish = (route, host) => {
+    const finish = (route, info) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -878,11 +1121,15 @@ export function createRelayServer(overrides = {}) {
       } else if (route === 'status') {
         const body = JSON.stringify({ ok: true, server: `dsh-relay-server/${PKG_VERSION}`, ...stats() });
         replyRaw(socket, `HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+      } else if (route === 'portal') {
+        void handlePortal(socket, buf, ip);
       } else {
-        // 手机流量：按 Host 路由到对应客户端
-        const s = resolveByHost(host);
+        // 手机流量：域名 → 入口页 cookie → 默认客户端；都不唯一则回入口页
+        const { host = '', cookie = '' } = info ?? {};
+        const s = resolvePhoneRoute(host, cookie);
         if (!s) {
-          replyRaw(socket, 'HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\n\r\nUnknown relay host\r\n');
+          // 多台候选 / 无落点 → 入口页。门户密码启用时必须先过密码（与 /_/ 同一门）
+          replyRaw(socket, portalAuthed(cookie) ? portalResponse() : portalLoginForm('', new URLSearchParams(), ''));
           return;
         }
         void pipePhoneSocket(socket, buf, s);
@@ -890,7 +1137,7 @@ export function createRelayServer(overrides = {}) {
     };
     const onData = (chunk) => {
       buf = Buffer.concat([buf, chunk]);
-      if (buf.length > SNIFF_MAX) return finish('phone', '');
+      if (buf.length > SNIFF_MAX) return finish('phone', null);
       const idx = buf.indexOf('\r\n\r\n');
       if (idx < 0) return;
       const head = buf.subarray(0, idx).toString('latin1');
@@ -899,14 +1146,16 @@ export function createRelayServer(overrides = {}) {
       const pathOnly = (m?.[2] ?? '').split('?')[0];
       if (pathOnly === '/__relay/status') return finish('status');
       if (pathOnly.startsWith('/__relay/')) return finish('relay');
+      if (pathOnly === '/_' || pathOnly === '/_/') return finish('portal');
       const hm = /^host:[ \t]*(.+)$/im.exec(head);
-      return finish('phone', hm?.[1] ?? '');
+      const cm = /^cookie:[ \t]*(.+)$/im.exec(head);
+      return finish('phone', { host: hm?.[1] ?? '', cookie: cm?.[1] ?? '' });
     };
     const onGone = () => finish('gone');
     socket.on('data', onData);
     socket.on('close', onGone);
     socket.on('error', onGone);
-    const timer = setTimeout(() => finish('phone', ''), SNIFF_TIMEOUT_MS);
+    const timer = setTimeout(() => finish('phone', null), SNIFF_TIMEOUT_MS);
     timer.unref?.();
   }
 

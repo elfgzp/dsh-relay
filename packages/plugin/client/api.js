@@ -15,13 +15,15 @@ export const RELAY_ENDPOINTS = Object.freeze({
   relayEnrollCancel: 'relay.enroll.cancel',
   tunnelStatus: 'tunnel.status',
   tunnelDetect: 'tunnel.detect',
+  tunnelValidate: 'tunnel.validate',
+  tunnelInstall: 'tunnel.installTool',
   tunnelSetConfig: 'tunnel.setConfig',
   tunnelStart: 'tunnel.start',
   tunnelStop: 'tunnel.stop',
 });
 
 const MODES = ['relay', 'tunnel', 'lan'];
-const TUNNEL_TOOLS = ['frp', 'cloudflared', 'natapp', 'custom'];
+const TUNNEL_TOOLS = ['frp'];
 const TUNNEL_PHASES = ['idle', 'starting', 'running', 'backoff', 'error'];
 
 /** status 的浏览器可见字段兜底。 */

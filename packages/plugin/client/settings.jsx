@@ -10,7 +10,7 @@ const inject = ['connection', 'slots', 'locale'];
 const zh = {
   localeTag: 'zh',
   appTitle: 'DSH Relay',
-  appSub: '从任何网络访问这台电脑上的 DSH：自建服务端，或复用你已有的隧道',
+  appSub: '从任何网络访问这台电脑上的 DSH：自建服务端，或 frp 隧道',
   stReady: '已连接服务端 · 外网可访问',
   stConnecting: '正在连接服务端…',
   stReconnecting: '连接中断，自动重连中',
@@ -23,8 +23,8 @@ const zh = {
   secLan: '局域网直连',
   modeRelay: '自建服务端',
   modeRelayDesc: '自己的中继服务端：多台电脑统一管理、准入审批、密钥轮换',
-  modeTunnel: '外接隧道',
-  modeTunnelDesc: '复用已有的 frp 等隧道工具，无需部署服务端',
+  modeTunnel: 'frp 隧道',
+  modeTunnelDesc: '复用已有的 frp 服务，无需部署服务端',
   modeActive: '使用中',
   lanSummaryOff: '外网访问未开启',
   lanSummaryRelay: '外网经中继服务端开放',
@@ -41,31 +41,25 @@ const zh = {
   tunnelStateBackoff: '隧道进程异常退出，自动重启中',
   tunnelStateError: '隧道错误',
   tunnelStateIdle: '隧道未启动',
-  fProxyType: '暴露形态',
-  fTcp: 'TCP 端口映射',
-  fHttp: 'HTTP 域名',
-  fHttps: 'HTTPS 域名',
-  fRaw: '高级：完整 frpc.toml',
   fServerAddr: 'frps 服务器地址',
-  fServerPort: 'frps 端口',
+  fServerAddrPh: 'frps.example.com:7000（端口可省略，默认 7000）',
   fToken: '鉴权 token',
-  fRemotePort: '远程端口（可空）',
-  fRemotePortPh: '留空 = 服务端随机分配',
-  fCustomDomain: '自定义域名',
-  fSubdomain: '子域名（frps 的 subDomainHost 下）',
-  fRawToml: 'frpc.toml 内容（localPort 指向注入端口）',
-  fBinPath: '二进制路径（可空 = 自动探测）',
-  fTokenCloud: 'Tunnel Token（可空）',
-  fTokenCloudPh: '留空 = 免账号临时域名',
-  fAuthtoken: '隧道 authtoken',
-  fCommand: '启动命令',
-  fCommandPh: 'bore local {{port}} --to bore.pub',
-  fConfigTemplate: '配置文件模板（可选，支持 {{port}} / {{configFile}} 占位符）',
-  fConfigFileName: '配置文件名（可选）',
-  fPublicUrl: '公网地址（可选，用于二维码）',
-  warnPlainTcp: '手机到 frps 之间为明文 HTTP，访问密码会经过该链路；frps 有域名和证书时建议改用 HTTPS 形态',
-  warnPlainCustom: '公网地址为明文 HTTP，访问密码会经过该链路；建议使用 HTTPS 入口',
-  advTunnel: '高级：稳定注入端口',
+  fRemotePort: '远程端口（可选）',
+  fRemotePortPh: '留空 = 由 frps 随机分配，自动发现',
+  fBinPath: 'frpc 路径（可空 = 自动探测）',
+  vBtn: '验证连接',
+  vRunning: '正在验证：连接 frps 并测试登录…',
+  vOkUrl: '验证通过，公网地址可用',
+  vOkNoUrl: '验证通过：token 有效，已成功登录 frps',
+  vFail: '验证失败：',
+  vHint: '启动前会先自动验证；验证会真实连接一次 frps 并测试登录',
+  installBtn: '一键下载 frpc',
+  installRunning: '正在下载 frpc（约 15MB，跟随系统代理）…',
+  installOk: '✓ frpc 已装好',
+  installFail: '下载失败：',
+  installHint: '这台机器还没装 frpc。点下面一键下载（自动跟随系统代理），或手动下载后放进「高级」里的路径',
+  warnPlainTcp: '手机到 frps 之间为明文 HTTP，访问密码会经过该链路；frps 有域名和证书时建议在 frps 前加一层 HTTPS 反代',
+  advTunnel: '高级',
   advTunnelDesc: '本机回环端口。任何隧道工具把流量转发到这里即可接入，无需插件托管',
   cfgTitle: '连接到你的服务端',
   cfgStep1: '① 服务端地址',
@@ -77,6 +71,7 @@ const zh = {
   cfgEdit: '修改服务端',
   cfgCurrent: '当前服务端',
   qrHintWan: '手机浏览器打开此地址（任意网络）',
+  qrHintPortal: '多台电脑共用此入口：扫哪台的码进哪台；换机器时打开「地址 + /_/」重新选择。',
   qrHintLan: '手机连同一 WiFi 扫码直达',
   wanOffHint: '开启后，手机在任意网络都能通过你的中继服务端访问这里。',
   pinTitle: '访问密码',
@@ -114,7 +109,7 @@ const zh = {
 const en = {
   localeTag: 'en',
   appTitle: 'DSH Relay',
-  appSub: 'Reach the DSH on this computer from anywhere — your own relay server, or a tunnel you already have',
+  appSub: 'Reach the DSH on this computer from anywhere — your own relay server, or a frp tunnel',
   stReady: 'Connected · internet access active',
   stConnecting: 'Connecting to relay server…',
   stReconnecting: 'Connection lost, reconnecting',
@@ -127,8 +122,8 @@ const en = {
   secLan: 'LAN direct',
   modeRelay: 'Relay server',
   modeRelayDesc: 'Your own relay: multi-device management, approval join, key rotation',
-  modeTunnel: 'Bring your own tunnel',
-  modeTunnelDesc: 'Reuse a tunnel you already have (frp, …) — no server to deploy',
+  modeTunnel: 'frp tunnel',
+  modeTunnelDesc: 'Reuse a frp server you already have — no server to deploy',
   modeActive: 'Active',
   lanSummaryOff: 'Internet access is off',
   lanSummaryRelay: 'Internet access via relay server',
@@ -145,31 +140,25 @@ const en = {
   tunnelStateBackoff: 'Tunnel exited, restarting',
   tunnelStateError: 'Tunnel error',
   tunnelStateIdle: 'Tunnel not running',
-  fProxyType: 'Exposure mode',
-  fTcp: 'TCP port mapping',
-  fHttp: 'HTTP vhost',
-  fHttps: 'HTTPS vhost',
-  fRaw: 'Advanced: full frpc.toml',
   fServerAddr: 'frps server address',
-  fServerPort: 'frps port',
+  fServerAddrPh: 'frps.example.com:7000 (port optional, defaults to 7000)',
   fToken: 'Auth token',
   fRemotePort: 'Remote port (optional)',
-  fRemotePortPh: 'empty = assigned by the server',
-  fCustomDomain: 'Custom domain',
-  fSubdomain: 'Subdomain (under frps subDomainHost)',
-  fRawToml: 'frpc.toml content (localPort points at the inlet)',
-  fBinPath: 'Binary path (empty = auto-detect)',
-  fTokenCloud: 'Tunnel token (optional)',
-  fTokenCloudPh: 'empty = account-free temporary URL',
-  fAuthtoken: 'Tunnel authtoken',
-  fCommand: 'Launch command',
-  fCommandPh: 'bore local {{port}} --to bore.pub',
-  fConfigTemplate: 'Config file template (optional; {{port}} / {{configFile}} placeholders)',
-  fConfigFileName: 'Config file name (optional)',
-  fPublicUrl: 'Public URL (optional, for the QR code)',
-  warnPlainTcp: 'Traffic between your phone and the frp server is plain HTTP — the access PIN travels over it. Prefer the HTTPS mode when your frps has a domain and certificate.',
-  warnPlainCustom: 'The public URL is plain HTTP — the access PIN travels over it. Prefer an HTTPS entry.',
-  advTunnel: 'Advanced: stable inlet port',
+  fRemotePortPh: 'empty = assigned by the frps, auto-discovered',
+  fBinPath: 'frpc path (empty = auto-detect)',
+  vBtn: 'Test connection',
+  vRunning: 'Testing: connecting to frps and logging in…',
+  vOkUrl: 'OK — public URL is reachable',
+  vOkNoUrl: 'OK — token valid, logged in to frps',
+  vFail: 'Validation failed: ',
+  vHint: 'Starting validates automatically first; the test really connects to the frps and logs in once',
+  installBtn: 'Download frpc',
+  installRunning: 'Downloading frpc (~15 MB, follows system proxy)…',
+  installOk: '✓ frpc installed',
+  installFail: 'Download failed: ',
+  installHint: 'frpc is not installed on this machine. Download it in one click (follows the system proxy), or install it manually and set the path under Advanced.',
+  warnPlainTcp: 'Traffic between your phone and the frp server is plain HTTP — the access PIN travels over it. Prefer an HTTPS front end in front of frps when it has a domain and certificate.',
+  advTunnel: 'Advanced',
   advTunnelDesc: 'Loopback port on this computer. Any tunnel tool can simply forward traffic here — no supervision needed',
   cfgTitle: 'Connect to your relay server',
   cfgStep1: '① Server address',
@@ -181,6 +170,7 @@ const en = {
   cfgEdit: 'Edit server',
   cfgCurrent: 'Server',
   qrHintWan: 'Open on your phone (any network)',
+  qrHintPortal: 'Multiple machines share this entry: each QR opens its own machine. To switch later, open "<address>/_/" .',
   qrHintLan: 'Same Wi-Fi: scan to open',
   wanOffHint: 'Once enabled, your phone can reach this DSH through your relay server from anywhere.',
   pinTitle: 'Access PIN',
@@ -240,7 +230,6 @@ const S = {
 };
 const STATE_COLORS = { ready: '#16a34a', connecting: '#d97706', reconnecting: '#d97706', error: '#dc2626', idle: '#6b7280' };
 const TUNNEL_STATE_COLORS = { running: '#16a34a', starting: '#d97706', backoff: '#d97706', error: '#dc2626', idle: '#6b7280' };
-const TOOL_ORDER = ['frp', 'cloudflared', 'natapp', 'custom'];
 
 function Switch(on, onClick) {
   return h('button', { role: 'switch', 'aria-checked': !!on, onClick, style: { flexShrink: 0, width: 38, height: 20, borderRadius: 10, border: 'none', padding: 0, position: 'relative', cursor: 'pointer', font: 'inherit', background: on ? 'var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary,#4f6ef7))' : 'var(--dsw-alias-border-l2,#d1d5db)' } },
@@ -407,6 +396,7 @@ function RelaySettingsTab({ rpcCall, t }) {
       h('div', null,
         maskableUrl(st.relayUrl),
         h('div', { style: { ...S.muted, margin: '4px 0 10px' } }, t('qrHintWan')),
+        rs.server?.portal ? h('div', { style: { ...S.muted, marginBottom: 10 } }, t('qrHintPortal')) : null,
         h('button', { style: S.mini, onClick: () => copy(st.relayUrl) }, t('copy')),
         rs.server?.phone !== undefined ? h('div', { style: { ...S.muted, marginTop: 10 } }, tf('serverStats', { phone: rs.server.phone, idle: rs.server.idle ?? '—' })) : null,
         pinBlock('public', st.accessToken, st.publicPinCustom, t('pinDesc'))));
@@ -429,130 +419,112 @@ function RelaySettingsTab({ rpcCall, t }) {
     !wanOn ? wanStart : null,
     wanOn ? wanQr : null);
 
-  // ---------- 外接隧道（模式 B） ----------
+  // ---------- frp 隧道（模式 B）：只填必填项，启动前先真实验证 ----------
 
   const [tools, setTools] = useState([]);
   const [tunnelErr, setTunnelErr] = useState(null);
-  const [tform, setTform] = useState(null); // { tool, binPath, cfg: {…} } 本地编辑态
+  const [tform, setTform] = useState(null); // { binPath, cfg: {…} } 本地编辑态
   const tformInit = useRef(false);
   useEffect(() => {
     if (!st || tformInit.current) return;
     tformInit.current = true;
-    const tc = st.tunnelConfig ?? { tool: 'frp', binPath: '', config: {} };
-    setTform({ tool: tc.tool, binPath: tc.binPath ?? '', cfg: { ...(tc.config ?? {}) } });
+    const tc = st.tunnelConfig ?? { binPath: '', config: {} };
+    setTform({ binPath: tc.binPath ?? '', cfg: { ...(tc.config ?? {}) } });
   }, [st]);
 
-  const toolList = tools.length
-    ? TOOL_ORDER.map((id) => tools.find((x) => x.id === id)).filter(Boolean)
-    : TOOL_ORDER.map((id) => ({ id }));
-  const curTool = toolList.find((x) => x.id === tform?.tool) ?? null;
+  const frpTool = Array.isArray(tools) ? (tools.find((x) => x.id === 'frp') ?? null) : null;
   const setTcfg = (key, value) => setTform((c) => ({ ...c, cfg: { ...c.cfg, [key]: value } }));
 
   const field = (label, key, opts = {}) => h('div', { style: { marginTop: 8 } },
     h('div', { style: S.field }, label),
     h('input', { style: S.input, type: opts.type ?? 'text', placeholder: opts.ph ?? '', value: tform?.cfg?.[key] ?? '',
       onChange: (e) => setTcfg(key, e.target.value) }));
-  const fieldArea = (label, key, ph) => h('div', { style: { marginTop: 8 } },
-    h('div', { style: S.field }, label),
-    h('textarea', { style: { ...S.input, minHeight: 90, fontFamily: 'ui-monospace,Menlo,monospace', resize: 'vertical' }, placeholder: ph ?? '', value: tform?.cfg?.[key] ?? '',
-      onChange: (e) => setTcfg(key, e.target.value) }));
-  const binPathField = h('div', { style: { marginTop: 8 } },
-    h('div', { style: S.field }, t('fBinPath')),
-    h('input', { style: { ...S.input, fontFamily: 'ui-monospace,Menlo,monospace' }, placeholder: '/usr/local/bin/frpc', value: tform?.binPath ?? '',
-      onChange: (e) => setTform((c) => ({ ...c, binPath: e.target.value.trim() })) }));
-
-  // frp 形态：rawToml 非空即 raw 视图；frpSel 记住用户显式选择的形态（rawToml 为空时也能停在 raw 视图）；
-  // 切回表单形态时清掉 rawToml（否则 host 永远优先 raw）
-  const [frpSel, setFrpSel] = useState(null);
-  const frpMode = frpSel ?? (String(tform?.cfg?.rawToml ?? '').trim() ? 'raw'
-    : (['http', 'https'].includes(tform?.cfg?.proxyType) ? tform.cfg.proxyType : 'tcp'));
-  // 明文警示（安全矩阵）：frp tcp 形态；custom 且公网地址为 http://
-  const formPlainWarn = (tform?.tool === 'frp' && frpMode === 'tcp')
-    || (tform?.tool === 'custom' && String(tform?.cfg?.publicUrl ?? '').trim().startsWith('http://'));
-  const runTool = st?.tunnelConfig?.tool ?? ts.tool;
-  const runCf = st?.tunnelConfig?.config ?? {};
-  const runPlainWarn = (runTool === 'frp' && !String(runCf.rawToml ?? '').trim() && (['tcp', '', undefined].includes(runCf.proxyType)))
-    || (runTool === 'custom' && String(runCf.publicUrl ?? '').trim().startsWith('http://'));
-
-  const toolChips = h('div', null,
-    h('div', { style: { ...S.field, fontWeight: 600, marginTop: 4 } }, t('tunnelTool')),
-    h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
-      toolList.map((td) => h('button', {
-        key: td.id, title: td.reason ?? '',
-        onClick: () => setTform((c) => ({ ...(c ?? { binPath: '', cfg: {} }), tool: td.id })),
-        style: { ...S.mini, height: 28, padding: '0 10px', fontSize: 12, cursor: 'pointer',
-          ...(tform?.tool === td.id ? { borderColor: 'var(--dsw-alias-brand-primary,#4f6ef7)', color: 'var(--dsw-alias-brand-primary,#4f6ef7)', fontWeight: 700 } : {}) } },
-      td.label ?? td.id, ' ',
-      td.id === 'custom' ? null : h('span', { style: { color: td.available ? 'var(--dsw-alias-state-success-primary,#16a34a)' : 'var(--dsw-alias-label-tertiary,#8b93a1)' } }, td.available ? '●' : '○')))));
-
-  const toolDocs = curTool?.docs
-    ? h('div', { style: { ...S.muted, marginTop: 8 } }, localeEn ? curTool.docs.en : curTool.docs.zh)
-    : null;
-  const toolDownload = curTool && !curTool.available && curTool.docs
-    ? h('div', { style: { ...S.muted, marginTop: 6 } },
-      `○ ${t('toolMissing')} · ${localeEn ? curTool.docs.download.en : curTool.docs.download.zh}`,
-      curTool.docs.downloadUrl ? h('a', { href: curTool.docs.downloadUrl, target: '_blank', rel: 'noreferrer', style: { ...S.link, marginLeft: 6 } }, t('tunnelDownload')) : null)
-    : null;
 
   const frpForm = h('div', null,
-    h('div', { style: { marginTop: 8 } },
-      h('div', { style: S.field }, t('fProxyType')),
-      h('select', { style: { ...S.input, width: 'auto', marginTop: 4 }, value: frpMode,
-        onChange: (e) => {
-          const v = e.target.value;
-          setFrpSel(v);
-          if (v !== 'raw') setTform((c) => ({ ...c, cfg: { ...c.cfg, proxyType: v, rawToml: null } }));
-        } },
-        h('option', { value: 'tcp' }, t('fTcp')),
-        h('option', { value: 'http' }, t('fHttp')),
-        h('option', { value: 'https' }, t('fHttps')),
-        h('option', { value: 'raw' }, t('fRaw')))),
-    frpMode === 'raw'
-      ? fieldArea(t('fRawToml'), 'rawToml')
-      : h('div', null,
-        field(t('fServerAddr'), 'serverAddr', { ph: 'frps.example.com 或 1.2.3.4' }),
-        field(t('fServerPort'), 'serverPort', { ph: '7000' }),
-        field(t('fToken'), 'token', { type: 'password', ph: t('tokenPlaceholder') }),
-        frpMode === 'tcp'
-          ? field(t('fRemotePort'), 'remotePort', { ph: t('fRemotePortPh') })
-          : h('div', null,
-            field(t('fCustomDomain'), 'customDomain', { ph: 'dsh.example.com' }),
-            field(t('fSubdomain'), 'subdomain', { ph: 'dsh' }))));
-
-  const tunnelForms = {
-    frp: frpForm,
-    cloudflared: h('div', null, field(t('fTokenCloud'), 'token', { type: 'password', ph: t('fTokenCloudPh') })),
-    natapp: h('div', null, field(t('fAuthtoken'), 'authtoken', { type: 'password', ph: 'xxxxxxxx' })),
-    custom: h('div', null,
-      field(t('fCommand'), 'command', { ph: t('fCommandPh') }),
-      fieldArea(t('fConfigTemplate'), 'configTemplate', 'local_port = {{port}}'),
-      field(t('fConfigFileName'), 'configFileName', { ph: 'client.toml' }),
-      field(t('fPublicUrl'), 'publicUrl', { ph: 'https://…' })),
-  };
+    field(t('fServerAddr'), 'serverAddr', { ph: t('fServerAddrPh') }),
+    field(t('fToken'), 'token', { type: 'password', ph: t('tokenPlaceholder') }),
+    field(t('fRemotePort'), 'remotePort', { ph: t('fRemotePortPh') }));
 
   const tunnelSavePayload = () => {
     const out = {};
     for (const [k, v] of Object.entries(tform?.cfg ?? {})) out[k] = (v === '' || v == null) ? null : v; // 空串=删除该字段
-    return { tool: tform.tool, binPath: String(tform?.binPath ?? '').trim(), config: out };
+    return { binPath: String(tform?.binPath ?? '').trim(), config: out };
   };
   const saveTunnelCfg = async () => call(RELAY_ENDPOINTS.tunnelSetConfig, tunnelSavePayload());
-  const startTunnelFlow = async () => { await saveTunnelCfg(); return call(RELAY_ENDPOINTS.tunnelStart, { confirm: true }); };
 
-  const [tAdvOpen, setTAdvOpen] = useState(false);
-  const inletText = `127.0.0.1:${st?.tunnelInletPort ?? ''}`;
-  const tunnelAdv = h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--dsw-alias-border-l2,#e5e7eb)' } },
-    h('button', { style: S.mini, onClick: () => setTAdvOpen((v) => !v) }, (tAdvOpen ? '▾ ' : '▸ ') + t('advTunnel')),
-    tAdvOpen ? h('div', { style: { marginTop: 8 } },
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-        h('span', { style: { ...S.url, fontSize: 13 } }, st?.tunnelInletPort ? inletText : '—'),
-        st?.tunnelInletPort ? h('button', { style: S.mini, onClick: () => copy(inletText) }, t('copy')) : null),
-      h('div', { style: { ...S.muted, marginTop: 6 } }, t('advTunnelDesc'))) : null);
+  // ---- 验证状态与流程：先存配置，再真实连接 frps 测试登录 ----
+  const [vState, setVState] = useState({ running: false, ok: null, detail: '', url: '' });
+  const runValidation = async () => {
+    setVState({ running: true, ok: null, detail: '', url: '' });
+    try {
+      await saveTunnelCfg();
+      const r = await call(RELAY_ENDPOINTS.tunnelValidate, {});
+      setVState({ running: false, ok: r.ok === true, detail: r.detail ?? '', url: r.url ?? '' });
+      return r.ok === true;
+    } catch (e) {
+      setVState({ running: false, ok: false, detail: e.message, url: '' });
+      return false;
+    }
+  };
+  // 启动 = 验证 → 通过才启动；启动本身的错误走 tunnelErr 展示
+  const startTunnelFlow = async () => {
+    const okToStart = await runValidation();
+    if (!okToStart) return null;
+    return call(RELAY_ENDPOINTS.tunnelStart, { confirm: true });
+  };
+
+  const vLine = vState.running
+    ? h('div', { style: { ...S.warn, marginTop: 10 } }, t('vRunning'))
+    : vState.ok === true
+      ? h('div', { style: { ...S.ok, marginTop: 10 } }, '✓ ' + (vState.url ? `${t('vOkUrl')}：${vState.url}` : t('vOkNoUrl')))
+      : vState.ok === false
+        ? h('div', { style: { ...S.err, marginTop: 10 } }, t('vFail') + errText(vState.detail))
+        : h('div', { style: { ...S.muted, marginTop: 10 } }, t('vHint'));
+
+  // ---- frpc 缺失：一键托管下载；装好自动接着验证（并清掉安装前的陈旧验证错误） ----
+  const [iState, setIState] = useState({ running: false, ok: null, detail: '' });
+  const installFlow = async () => {
+    setIState({ running: true, ok: null, detail: '' });
+    try {
+      const r = await call(RELAY_ENDPOINTS.tunnelInstall, {});
+      setIState({ running: false, ok: true, detail: r.binPath ?? '' });
+      setVState({ running: false, ok: null, detail: '', url: '' });
+      await runValidation();
+    } catch (e) {
+      setIState({ running: false, ok: false, detail: e.message });
+    }
+  };
+  // 展示条件：探测确认缺失，或验证/安装报过「找不到 frpc」类错误
+  const binMissing = (frpTool && frpTool.available === false)
+    || iState.running || iState.ok !== null
+    || (vState.ok === false && /frpc|not found|未找到/i.test(vState.detail));
+  const binBlock = binMissing ? h('div', { style: { marginTop: 10, padding: '10px 12px', border: '1px dashed var(--dsw-alias-border-l2,#d1d5db)', borderRadius: 8 } },
+    h('div', { style: S.muted }, t('installHint')),
+    h('div', { style: { display: 'flex', gap: 8, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' } },
+      h('button', { style: { ...S.mini, fontWeight: 700 }, disabled: busy || iState.running, onClick: () => applyTunnel(installFlow) },
+        iState.running ? t('installRunning') : t('installBtn')),
+      h('a', { href: 'https://gofrp.org/zh-cn/docs/download/', target: '_blank', rel: 'noreferrer', style: S.link }, t('tunnelDownload'))),
+    iState.ok === true ? h('div', { style: { ...S.ok, marginTop: 8 } }, t('installOk')) : null,
+    iState.ok === false ? h('div', { style: { ...S.err, marginTop: 8 } }, t('installFail') + errText(iState.detail)) : null) : null;
 
   const tunnelStatusLine = h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 12 } },
     h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: TUNNEL_STATE_COLORS[ts.phase] ?? TUNNEL_STATE_COLORS.idle, flexShrink: 0 } }),
     h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary,#6b7280)' } },
       (ts.phase === 'running' ? t('tunnelStateRunning') : ts.phase === 'starting' ? t('tunnelStateStarting') : ts.phase === 'backoff' ? t('tunnelStateBackoff') : ts.phase === 'error' ? t('tunnelStateError') : t('tunnelStateIdle'))
       + (ts.detail ? ` · ${errText(ts.detail)}` : '')));
+
+  const [tAdvOpen, setTAdvOpen] = useState(false);
+  const inletText = `127.0.0.1:${st?.tunnelInletPort ?? ''}`;
+  const tunnelAdv = h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--dsw-alias-border-l2,#e5e7eb)' } },
+    h('button', { style: S.mini, onClick: () => setTAdvOpen((v) => !v) }, (tAdvOpen ? '▾ ' : '▸ ') + t('advTunnel')),
+    tAdvOpen ? h('div', { style: { marginTop: 8 } },
+      h('div', { style: S.field }, t('fBinPath')),
+      h('input', { style: { ...S.input, fontFamily: 'ui-monospace,Menlo,monospace' }, placeholder: '/usr/local/bin/frpc', value: tform?.binPath ?? '',
+        onChange: (e) => setTform((c) => ({ ...c, binPath: e.target.value.trim() })) }),
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 } },
+        h('span', { style: { ...S.url, fontSize: 13 } }, st?.tunnelInletPort ? inletText : '—'),
+        st?.tunnelInletPort ? h('button', { style: S.mini, onClick: () => copy(inletText) }, t('copy')) : null),
+      h('div', { style: { ...S.muted, marginTop: 6 } }, t('advTunnelDesc'))) : null);
 
   const tunnelRunning = tunnelOn || ['starting', 'backoff'].includes(ts.phase);
   const tunnelBlock = h('div', { style: S.card },
@@ -564,7 +536,7 @@ function RelaySettingsTab({ rpcCall, t }) {
           maskableUrl(st.tunnelUrl),
           h('div', { style: { ...S.muted, margin: '4px 0 10px' } }, t('qrHintWan')),
           h('button', { style: S.mini, onClick: () => copy(st.tunnelUrl) }, t('copy')),
-          runPlainWarn ? h('div', { style: { ...S.warn, marginTop: 8 } }, '⚠ ' + (runTool === 'frp' ? t('warnPlainTcp') : t('warnPlainCustom'))) : null,
+          h('div', { style: { ...S.warn, marginTop: 8 } }, '⚠ ' + t('warnPlainTcp')),
           pinBlock('public', st.accessToken, st.publicPinCustom, t('pinDesc')))) : null,
       tunnelStatusLine,
       ts.phase === 'backoff' && ts.attempts ? h('div', { style: { ...S.warn, marginTop: 6 } }, tf('retryInfo', { n: ts.attempts, s: ts.nextRetryAt ? Math.max(0, Math.ceil((ts.nextRetryAt - Date.now()) / 1000)) : '—' })) : null,
@@ -575,17 +547,13 @@ function RelaySettingsTab({ rpcCall, t }) {
     // 配置区：未运行（或报错待修）时展示
     !tunnelRunning ? h('div', { style: (ts.phase !== 'idle' || tunnelOn) ? { marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2,#e5e7eb)' } : null },
       tform ? h('div', null,
-        toolChips,
-        toolDocs,
-        toolDownload,
-        tunnelForms[tform.tool] ?? null,
-        binPathField,
-        formPlainWarn ? h('div', { style: { ...S.warn, marginTop: 10 } }, '⚠ ' + (tform.tool === 'frp' ? t('warnPlainTcp') : t('warnPlainCustom'))) : null,
+        binBlock,
+        frpForm,
+        vLine,
         h('div', { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' } },
-          h('button', { style: S.mini, disabled: busy, onClick: () => applyTunnel(saveTunnelCfg) }, t('tunnelSave')),
-          h('button', { style: S.primary, disabled: busy, onClick: () => applyTunnel(startTunnelFlow) }, busy ? t('opening') : t('tunnelStart')),
-          tunnelErr && !(ts.phase !== 'idle') ? errOf(tunnelErr) : null)) : null) : null,
-    tunnelAdv);
+          h('button', { style: S.mini, disabled: busy || vState.running, onClick: () => applyTunnel(runValidation) }, t('vBtn')),
+          h('button', { style: S.primary, disabled: busy || vState.running, onClick: () => applyTunnel(startTunnelFlow) }, busy || vState.running ? t('opening') : t('tunnelStart'))),
+        tunnelAdv) : null) : null);
 
   // ---------- 仅局域网行（外网通道状态摘要 + 一键全停） ----------
   const wanActiveMode = mode === 'relay' && wanOn ? 'relay' : mode === 'tunnel' && tunnelOn ? 'tunnel' : null;

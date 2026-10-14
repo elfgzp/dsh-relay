@@ -20,6 +20,8 @@ const BACKOFF_CAP_MS = 60_000;
 const STABLE_RESET_MS = 60_000; // 连续稳定运行超此时长，退避计数才复位
 const KILL_GRACE_MS_DEFAULT = 5_000;
 const LOG_LINES_MAX = 50;
+const URL_POLL_MS = 3_000; // remotePort 留空时从 admin API 发现实际公网地址的轮询间隔
+const URL_POLL_MAX = 200;  // 轮询上限（红线：任何循环必须有界），每次进程重启重新计数
 
 /** 指数退避：1s×2^(n-1)，±20% 抖动后硬封顶 60s（UI 倒计时/断言都以 60s 为界）。 */
 function backoffMs(attempt) {
@@ -40,6 +42,7 @@ export function createTunnelManager({ home, localPort, onChange = () => {}, log 
   const killImpl = hooks.killImpl ?? defaultKill;
   const nowImpl = hooks.nowImpl ?? Date.now;
   const freePortImpl = hooks.freePortImpl ?? freeLoopbackPort;
+  const fetchImpl = hooks.fetchImpl ?? null; // null → 适配器用全局 fetch
   const killGraceMs = hooks.killGraceMs ?? KILL_GRACE_MS_DEFAULT;
   const logInfo = (...a) => (log.info ?? log.log).call(log, ...a);
   const logWarn = (...a) => {
@@ -63,6 +66,7 @@ export function createTunnelManager({ home, localPort, onChange = () => {}, log 
   let startedAt = 0;
   let retryTimer = null;
   let killTimer = null;
+  let urlPollTimer = null;
   let exiting = false; // once 守卫：exit 与 error 只处理一次
   let outBuf = '';
   const logs = [];
@@ -106,12 +110,45 @@ export function createTunnelManager({ home, localPort, onChange = () => {}, log 
     if (outBuf.length > 16 * 1024) { pushLog(outBuf); outBuf = ''; } // 超长无换行防御
   }
 
+  // ---- 公网地址自动发现（remotePort 留空 → frps 随机分配 → 从 admin API 探测）----
+  // 有界轮询：仅运行中、拿到即停（进程活着端口不会变，重启重新探测），失败静默进入下一轮。
+  function stopUrlPoll() {
+    if (urlPollTimer) { clearTimeout(urlPollTimer); urlPollTimer = null; }
+  }
+  function startUrlPoll(adminPort, config) {
+    if (typeof adapter?.pollPublicUrl !== 'function' || !adminPort) return;
+    stopUrlPoll();
+    let attempts = 0;
+    const tick = async () => {
+      urlPollTimer = null;
+      if (stopped || !child) return;
+      if (++attempts > URL_POLL_MAX) {
+        logWarn(`dsh-relay: tunnel public-url discovery gave up after ${URL_POLL_MAX} attempts`);
+        return;
+      }
+      try {
+        const url = await adapter.pollPublicUrl({ adminPort, config, ...(fetchImpl ? { fetchImpl } : {}) });
+        if (stopped || !child) return;
+        if (url && url !== snap.publicUrl) {
+          emit({ publicUrl: url, detail: `已获取公网地址 ${url}` });
+          logInfo(`dsh-relay: tunnel public url ${url}`);
+          return; // 拿到即停
+        }
+      } catch { /* 本轮失败忽略，下一轮再试 */ }
+      urlPollTimer = setTimeout(tick, URL_POLL_MS);
+      urlPollTimer.unref?.();
+    };
+    urlPollTimer = setTimeout(tick, URL_POLL_MS);
+    urlPollTimer.unref?.();
+  }
+
   /** 进程退出（exit/error 汇聚点，once 守卫）。 */
   function handleExit(why) {
     if (exiting) return;
     exiting = true;
     const c = child;
     child = null;
+    stopUrlPoll();
     if (killTimer) { clearTimeout(killTimer); killTimer = null; }
     if (stopped) { emit({ phase: 'idle', pid: null, detail: '' }); return; }
     // 红线 #2：稳定运行足够久才算成功，才复位退避计数
@@ -193,6 +230,7 @@ export function createTunnelManager({ home, localPort, onChange = () => {}, log 
       binPath: bin,
     });
     logInfo(`dsh-relay: tunnel ${cfg.tool} started (pid ${p.pid})`);
+    if (!snap.publicUrl) startUrlPoll(adminPort, cfg.config); // remotePort 留空 → 自动发现
     p.stdout?.setEncoding?.('utf8');
     p.stderr?.setEncoding?.('utf8');
     p.stdout?.on('data', onOutput);
@@ -209,6 +247,8 @@ export function createTunnelManager({ home, localPort, onChange = () => {}, log 
     async start(next) {
       const ad = getAdapter(next?.tool);
       if (!ad) throw new Error(`未知隧道工具 | unknown tunnel tool: ${next?.tool}`);
+      // binPath 允许在顶层（service/UI 的存储形态）或 config 里（测试直传），这里合并
+      const resolvCfg = { ...(next.config ?? {}), ...(next.binPath ? { binPath: next.binPath } : {}) };
       const nextKey = JSON.stringify([next.tool, next.binPath ?? '', next.config ?? {}]);
       if (!stopped && child && adapter === ad && nextKey === this._cfgKey) return this.snapshot();
       this.stop(); // 换工具/换配置 → 干净重启
@@ -219,7 +259,7 @@ export function createTunnelManager({ home, localPort, onChange = () => {}, log 
       attempt = 0;
       logs.length = 0;
       emit({ phase: 'starting', tool: next.tool, detail: '定位程序并准备配置… | resolving binary…', publicUrl: '', attempts: 0, nextRetryAt: null, pid: null });
-      const rb = ad.resolveBin(cfg.config);
+      const rb = ad.resolveBin(resolvCfg);
       if (!rb.bin) {
         stopped = true; // 二进制缺失：配置类错误，不重试
         emit({ phase: 'error', detail: rb.reason, binPath: '' });
@@ -235,6 +275,7 @@ export function createTunnelManager({ home, localPort, onChange = () => {}, log 
     /** 停止并收割进程组。 */
     stop() {
       stopped = true;
+      stopUrlPoll();
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       const c = child;
       child = null;

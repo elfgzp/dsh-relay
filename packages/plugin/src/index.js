@@ -201,6 +201,23 @@ export function apply(ctx, config = {}, internals = {}) {
         return await statusPayload();
       }
 
+      case 'tunnel.validate': {
+        try {
+          return ok(await service.tunnelValidate());
+        } catch (err) {
+          return fail(err?.message ?? String(err));
+        }
+      }
+
+      case 'tunnel.installTool': {
+        try {
+          const r = await service.installTunnelTool();
+          return ok({ ...r, ...(await service.status()) });
+        } catch (err) {
+          return fail(err?.message ?? String(err));
+        }
+      }
+
       case 'tunnel.start': {
         if (payload?.confirm !== true) {
           return fail('开启前请确认安全提示 | please confirm the security notice first');

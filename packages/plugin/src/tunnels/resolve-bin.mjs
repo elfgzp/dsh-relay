@@ -26,7 +26,7 @@ export function resolveBin(name, override = '') {
   }
   const dirs = [
     ...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
-    join(homedir(), '.dsh', 'dsh-relay', 'bin'), // 插件托管下载目录（预留）
+    join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-relay', 'bin'), // 插件托管下载目录（一键安装落点）
   ];
   for (const dir of dirs) {
     for (const n of exeNames) {
@@ -34,7 +34,11 @@ export function resolveBin(name, override = '') {
       if (existsSync(p) && isExecutable(p)) return { bin: p };
     }
   }
-  return { bin: null, reason: `未找到 ${name}：请安装后重试，或在设置里手动填写完整路径 | ${name} not found in PATH; install it or set the full path in settings` };
+  const managed = dirs[dirs.length - 1];
+  return {
+    bin: null,
+    reason: `未找到 ${name}（已查找 PATH 和托管目录 ${managed}）。可点「一键下载」，或安装后重试；若刚下载的文件消失，多半被杀毒软件隔离，请把该目录加入白名单 | ${name} not found in PATH or ${managed}; use one-click download, or whitelist the folder if your antivirus quarantined it`,
+  };
 }
 
 /** 借助 net 找一个当前空闲的回环端口（先到先得，存在竞态，仅用于探活/管理口等非关键场景）。 */

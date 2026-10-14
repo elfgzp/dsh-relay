@@ -100,6 +100,7 @@ describe('准入全链路', () => {
   after(async () => {
     await service?.dispose();
     await relay?.close();
+    await proxy?.close(); // 之前漏关：proxy 的监听句柄会让进程不退出（一直靠 --test-force-exit 兜底）
     stub?.close();
   });
 });

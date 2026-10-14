@@ -8,7 +8,7 @@
 
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const packageRoot = dirname(fileURLToPath(import.meta.url)); // build-host.mjs 位于包根
@@ -42,8 +42,8 @@ await mkdir(dirname(outputPath), { recursive: true });
 await writeFile(outputPath, bundled, 'utf8');
 console.log(`Wrote ${outputPath} (${(bundled.length / 1024).toFixed(1)} KB)`);
 
-// 冒烟：产物必须能加载并导出插件契约
-const mod = await import(outputPath);
+// 冒烟：产物必须能加载并导出插件契约（Windows 绝对路径必须转 file:// URL）
+const mod = await import(pathToFileURL(outputPath).href);
 if (mod.name !== 'dsh-relay' || typeof mod.apply !== 'function' || !Array.isArray(mod.inject)) {
   throw new Error('host bundle smoke failed: bad exports');
 }

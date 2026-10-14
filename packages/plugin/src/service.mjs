@@ -3,13 +3,15 @@
 // 依赖以静态 import 声明（构建时由 esbuild 打进 lib/index.js，插件包零运行时依赖）。
 
 import { networkInterfaces, hostname as osHostname, platform as osPlatform, arch as osArch } from 'node:os';
-import { readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import QRCode from 'qrcode';
 import { createRelayProxy } from './proxy.mjs';
-import { RelayClient, publicUrlFromServer, httpBaseFromServer } from './relay.mjs';
+import { RelayClient, publicUrlFromServer, relayAccessUrl, httpBaseFromServer } from './relay.mjs';
 import { createTunnelManager } from './tunnel.mjs';
+import { getAdapter } from './tunnels/index.mjs';
+import { freeLoopbackPort } from './tunnels/resolve-bin.mjs';
 
 export function qrDataUrl(text, { width = 220, margin = 1 } = {}) {
   return QRCode.toDataURL(text, { errorCorrectionLevel: 'M', margin, width, type: 'image/png' });
@@ -321,7 +323,7 @@ export function createRelayService({
       }
     },
 
-    // ---------- 外接隧道（frp / cloudflared / natapp / 自定义） ----------
+    // ---------- 外接隧道（frp） ----------
 
     _markMode(mode) {
       try { setAccessMode?.(mode); } catch (err) { logWarn(`dsh-relay: persist access mode failed: ${err?.message ?? err}`); }
@@ -373,6 +375,63 @@ export function createRelayService({
       return tunnel.detect(cfg);
     },
 
+    /**
+     * 启动前真实验证：配置合法性 → frpc verify → 真实登录 frps → proxy 就绪/端口发现。
+     * 隧道运行中不允许验证（探针会与正式通道抢同一 remotePort / proxy 名）。
+     */
+    async tunnelValidate() {
+      if (tunnel?.running) throw new Error('隧道运行中，请先停止再验证 | stop the tunnel before validating');
+      const p = await this.startProxy();
+      const cfg = getTunnelConfig();
+      const ad = getAdapter(cfg.tool);
+      if (!ad) throw new Error(`未知隧道工具 | unknown tunnel tool: ${cfg.tool}`);
+      if (typeof ad.validate !== 'function') throw new Error('该隧道工具不支持验证 | tool does not support live validation');
+      const rb = ad.resolveBin({ ...cfg.config, ...(cfg.binPath ? { binPath: cfg.binPath } : {}) });
+      if (!rb.bin) throw new Error(rb.reason);
+      const adminPort = await freeLoopbackPort().catch(() => 0);
+      const dir = join(homeDir, 'dsh-relay', 'tunnel-validate');
+      const r = await ad.validate({
+        bin: rb.bin,
+        config: cfg.config,
+        localPort: p.tunnelPort,
+        dir,
+        adminPort,
+        ...(hooks.validateSpawn ? { spawnImpl: hooks.validateSpawn } : {}),
+        ...(hooks.fetchImpl ? { fetchImpl: hooks.fetchImpl } : {}),
+      });
+      logInfo(`dsh-relay: tunnel validate ${r.ok ? 'ok' : 'FAILED'}${r.detail ? `: ${r.detail}` : ''}`);
+      return { ok: !!r.ok, detail: r.detail ?? '', url: r.url ?? '', logs: Array.isArray(r.logs) ? r.logs.slice(-8) : [], binPath: rb.bin };
+    },
+
+    /**
+     * 一键托管安装隧道二进制（frp：GitHub Releases 固定版本 → $DSH_HOME/dsh-relay/bin/）。
+     * 幂等：机器上已有可用的 frpc 时直接返回 installed:false。
+     * 装完后驻留校验：企业 EDR/杀软常对 frp 这类隧道二进制「首见即隔离」，
+     * 文件若在数秒内消失要明确告诉用户加白名单，而不是让用户对着玄学报错猜。
+     */
+    async installTunnelTool() {
+      const cfg = getTunnelConfig();
+      const ad = getAdapter(cfg.tool);
+      if (!ad) throw new Error(`未知隧道工具 | unknown tunnel tool: ${cfg.tool}`);
+      const rb = ad.resolveBin({ ...cfg.config, ...(cfg.binPath ? { binPath: cfg.binPath } : {}) });
+      if (rb.bin) return { installed: false, binPath: rb.bin };
+      if (typeof ad.managedInstall !== 'function') throw new Error(rb.reason);
+      logInfo('dsh-relay: tunnel tool missing, starting managed download…');
+      const r = await ad.managedInstall({
+        home: homeDir,
+        log: logInfo,
+        ...(hooks.installHooks ? { hooks: hooks.installHooks } : {}),
+      });
+      if (!r.already) {
+        await new Promise((res) => setTimeout(res, 2500)); // 给实时扫描一点时间现形
+        if (!existsSync(r.bin)) {
+          logWarn(`dsh-relay: installed binary vanished: ${r.bin}`);
+          throw new Error(`frpc 刚装好就被删了（${r.bin}）——几乎可以肯定是杀毒/企业安全软件隔离了它。请把上面这个目录加入白名单/信任区，然后重新点「一键下载」 | the freshly installed frpc was removed right after install — almost certainly your antivirus; whitelist the folder and retry`);
+        }
+      }
+      return { installed: !r.already, binPath: r.bin };
+    },
+
     /** 客户端主动申请接入服务端（准入审批流）。 */
     async enroll(serverUrl, code = '') {
       return enrollStart(serverUrl, code);
@@ -413,7 +472,10 @@ export function createRelayService({
       const lan = lanIp();
       const lanUrl = lan ? `http://${lan}:${p.port}` : null;
       const cfg = getRelayConfig();
+      const rsrv = client?.server ?? null; // hello 快照 { name, protocol, pool, client, portal }
       const publicUrl = client?.running ? publicUrlFromServer(cfg.url) : '';
+      // 服务端支持入口页（portal）时，链接/二维码带上本机 pick：扫哪台的码就进哪台
+      const relayUrl = client?.running ? relayAccessUrl(publicUrl, rsrv) : '';
       const tSnap = tunnel?.snapshot() ?? tunnelState;
       const tunnelUrl = tSnap.publicUrl || '';
       const tcfg = getTunnelConfig();
@@ -430,8 +492,8 @@ export function createRelayService({
         lanAuthEnabled: getLanAuthEnabled(),
         lanEnabled: getLanEnabled(),
         relayRunning: Boolean(client?.running),
-        relayUrl: publicUrl || null,
-        relayQr: publicUrl ? await qrCached(publicUrl) : null,
+        relayUrl: relayUrl || null,
+        relayQr: relayUrl ? await qrCached(relayUrl) : null,
         relayState,
         relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token) },
         tunnelRunning: Boolean(tunnel?.running),
