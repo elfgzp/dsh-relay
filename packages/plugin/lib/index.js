@@ -8921,7 +8921,7 @@ function tokenEqualStr(a, b) {
 var RelayClient = class {
   constructor({ serverUrl, token, proxyPort: proxyPort2, onChange = () => {
   }, log = () => {
-  }, identity = null, onRotate = null, hooks = {} }) {
+  }, identity = null, onRotate = null, onRevoked = null, hooks = {} }) {
     this.base = normalizeServerUrl(serverUrl);
     this.token = String(token ?? "");
     this.proxyPort = proxyPort2;
@@ -8929,6 +8929,7 @@ var RelayClient = class {
     this.log = log;
     this.identity = identity;
     this.onRotate = onRotate;
+    this.onRevoked = onRevoked;
     this.WS = hooks.WebSocket ?? wrapper_default;
     this.connectTcp = hooks.connectTcp ?? ((port, cb) => {
       const s = net.connect(port, "127.0.0.1", () => cb(null, s));
@@ -9019,6 +9020,19 @@ var RelayClient = class {
       return;
     }
     this.ctl = ws;
+    ws.on("unexpected-response", (_req, res) => {
+      const status = res?.statusCode ?? 0;
+      res.resume?.();
+      if (status === 403) {
+        this.log("relay: token rejected by server (403 token-revoked) \u2014 stopping all retries");
+        this._markTokenRevoked();
+        return;
+      }
+      try {
+        ws.terminate();
+      } catch {
+      }
+    });
     ws.on("open", () => {
       this.ctlAttempt = 0;
       this.attempts = 0;
@@ -9115,6 +9129,36 @@ var RelayClient = class {
     this.ctlTimer = setTimeout(() => this._connectCtl(), delay);
     this.ctlTimer.unref?.();
   }
+  /** 服务端 403（token-revoked）：密钥已被删除/轮换。停止一切重连，交还控制权给用户。 */
+  _markTokenRevoked() {
+    if (this.stopped || this.phase === "token-revoked") return;
+    this.stopped = true;
+    clearTimeout(this.ctlTimer);
+    this.ctlTimer = null;
+    for (const t of this.retryTimers) clearTimeout(t);
+    this.retryTimers.clear();
+    clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    try {
+      this.ctl?.close();
+    } catch {
+    }
+    this.ctl = null;
+    for (const ws of [...this.pool]) {
+      try {
+        ws.close();
+      } catch {
+      }
+    }
+    this.pool.clear();
+    this.dataInflight = 0;
+    this.phase = "token-revoked";
+    this.detail = "\u5BC6\u94A5\u5DF2\u88AB\u670D\u52A1\u7AEF\u5220\u9664\u6216\u66F4\u6362\uFF0C\u8BF7\u91CD\u65B0\u7533\u8BF7\u63A5\u5165 | token revoked \u2014 re-enroll required";
+    this.nextRetryAt = null;
+    this.attempts = 0;
+    this._emit({ phase: "token-revoked", detail: this.detail, attempts: 0, nextRetryAt: null });
+    this.onRevoked?.();
+  }
   // ---------- 数据连接池 ----------
   _scheduleDataConnect(delay) {
     if (this.stopped) return;
@@ -9129,6 +9173,7 @@ var RelayClient = class {
   }
   _connectData() {
     if (this.stopped) return;
+    if (this.phase === "token-revoked") return;
     if (this.dataInflight >= POOL_SIZE) return;
     this.dataInflight++;
     let ws;
@@ -9141,6 +9186,14 @@ var RelayClient = class {
       return;
     }
     this.pool.add(ws);
+    ws.on("unexpected-response", (_req, res) => {
+      const status = res?.statusCode ?? 0;
+      res.resume?.();
+      if (status === 403) {
+        this.log("relay: token rejected on data conn (403) \u2014 stopping all retries");
+        this._markTokenRevoked();
+      }
+    });
     ws._opened = false;
     ws.on("open", () => {
       ws._opened = true;
@@ -10330,6 +10383,9 @@ function createRelayService({
           } catch (err) {
             logWarn(`dsh-relay: persist rotated token failed: ${err?.message ?? err}`);
           }
+        },
+        onRevoked: () => {
+          logWarn("dsh-relay: relay token revoked by server \u2014 manual re-enroll required");
         },
         log: logInfo,
         onChange: (snap) => {

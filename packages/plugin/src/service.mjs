@@ -297,6 +297,12 @@ export function createRelayService({
           // 服务端轮换密钥：持久化新密钥（start() 读 getRelayConfig 时即用新值）
           try { saveRelayConfig?.({ url: cfg.url, token }); } catch (err) { logWarn(`dsh-relay: persist rotated token failed: ${err?.message ?? err}`); }
         },
+        onRevoked: () => {
+          // 服务端 403：注册表里已没有这台设备的密钥（被删除/更换）。
+          // 停止重试已经由 RelayClient 完成；这里只记录，状态 phase='token-revoked'
+          // 会透传给设置页，UI 据此展示「重新申请接入」引导。
+          logWarn('dsh-relay: relay token revoked by server — manual re-enroll required');
+        },
         log: logInfo,
         onChange: (snap) => {
           relayState = snap;

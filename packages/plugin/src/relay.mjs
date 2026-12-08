@@ -79,7 +79,7 @@ function tokenEqualStr(a, b) { return a === b; }
  * @param {object} [opts.hooks]     测试注入：{ WebSocket, connectTcp }
  */
 export class RelayClient {
-  constructor({ serverUrl, token, proxyPort, onChange = () => {}, log = () => {}, identity = null, onRotate = null, hooks = {} }) {
+  constructor({ serverUrl, token, proxyPort, onChange = () => {}, log = () => {}, identity = null, onRotate = null, onRevoked = null, hooks = {} }) {
     this.base = normalizeServerUrl(serverUrl);
     this.token = String(token ?? '');
     this.proxyPort = proxyPort;
@@ -87,6 +87,7 @@ export class RelayClient {
     this.log = log;
     this.identity = identity;
     this.onRotate = onRotate;
+    this.onRevoked = onRevoked;
     this.WS = hooks.WebSocket ?? WebSocket;
     this.connectTcp = hooks.connectTcp ?? ((port, cb) => {
       const s = net.connect(port, '127.0.0.1', () => cb(null, s));
@@ -178,6 +179,21 @@ export class RelayClient {
       return;
     }
     this.ctl = ws;
+    // 服务端对「带了 token 但服务端已不认识」返回 403（token-revoked）：
+    // 密钥已被删除/轮换，重试一万次也不会通 —— 立刻停止全部重连并把状态置为
+    // token-revoked，UI 引导用户重新申请接入（enroll）。
+    // 不监听此事件时 ws 库只会给一个不带状态码的 error。
+    ws.on('unexpected-response', (_req, res) => {
+      const status = res?.statusCode ?? 0;
+      res.resume?.();
+      if (status === 403) {
+        this.log('relay: token rejected by server (403 token-revoked) — stopping all retries');
+        this._markTokenRevoked();
+        return;
+      }
+      // 其他非 101 响应（如 429/5xx）走原有断线重试路径
+      try { ws.terminate(); } catch { /* 忽略 */ }
+    });
     ws.on('open', () => {
       this.ctlAttempt = 0;
       this.attempts = 0;
@@ -253,6 +269,29 @@ export class RelayClient {
     this.ctlTimer.unref?.();
   }
 
+  /** 服务端 403（token-revoked）：密钥已被删除/轮换。停止一切重连，交还控制权给用户。 */
+  _markTokenRevoked() {
+    if (this.stopped || this.phase === 'token-revoked') return;
+    this.stopped = true; // 与 stop() 同级：清掉全部定时器与连接，且阻断后续 start
+    clearTimeout(this.ctlTimer);
+    this.ctlTimer = null;
+    for (const t of this.retryTimers) clearTimeout(t);
+    this.retryTimers.clear();
+    clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    try { this.ctl?.close(); } catch { /* 忽略 */ }
+    this.ctl = null;
+    for (const ws of [...this.pool]) { try { ws.close(); } catch { /* 忽略 */ } }
+    this.pool.clear();
+    this.dataInflight = 0;
+    this.phase = 'token-revoked';
+    this.detail = '密钥已被服务端删除或更换，请重新申请接入 | token revoked — re-enroll required';
+    this.nextRetryAt = null;
+    this.attempts = 0;
+    this._emit({ phase: 'token-revoked', detail: this.detail, attempts: 0, nextRetryAt: null });
+    this.onRevoked?.();
+  }
+
   // ---------- 数据连接池 ----------
   _scheduleDataConnect(delay) {
     if (this.stopped) return;
@@ -270,6 +309,7 @@ export class RelayClient {
 
   _connectData() {
     if (this.stopped) return;
+    if (this.phase === 'token-revoked') return; // 密钥已失效：不再打服务端
     // in-flight 封顶：杜绝任何形式的连接风暴（红线 #1/#3）
     if (this.dataInflight >= POOL_SIZE) return;
     this.dataInflight++;
@@ -283,6 +323,15 @@ export class RelayClient {
       return;
     }
     this.pool.add(ws);
+    // 数据连接同样识别 403：一票否决，立即全停
+    ws.on('unexpected-response', (_req, res) => {
+      const status = res?.statusCode ?? 0;
+      res.resume?.();
+      if (status === 403) {
+        this.log('relay: token rejected on data conn (403) — stopping all retries');
+        this._markTokenRevoked();
+      }
+    });
     ws._opened = false;
 
     ws.on('open', () => {

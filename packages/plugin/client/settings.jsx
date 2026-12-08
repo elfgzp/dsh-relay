@@ -16,6 +16,7 @@ const zh = {
   stReconnecting: '连接中断，自动重连中',
   stIdle: '未开启',
   stError: '连接错误',
+  stRevoked: '密钥已失效（服务端已删除/更换本机密钥），已停止自动重连',
   openRelay: '开启外网访问',
   stopRelay: '停止',
   opening: '连接中…',
@@ -92,6 +93,7 @@ const zh = {
   enrollCodePh: '没有可留空',
   enrollBtn: '申请接入',
   enrollHint: '管理员在服务端管理台批准后自动完成配置，无需复制密钥串',
+  revokedHint: '在下方重新提交接入申请，管理员批准后即恢复，无需手动填密钥。',
   enrollBack: '← 返回一键接入',
   manualToken: '手动填写 Token（高级）',
   cancelEnroll: '取消申请',
@@ -115,6 +117,7 @@ const en = {
   stReconnecting: 'Connection lost, reconnecting',
   stIdle: 'Off',
   stError: 'Connection error',
+  stRevoked: 'Token revoked by server — auto-retry stopped, please re-enroll',
   openRelay: 'Enable internet access',
   stopRelay: 'Stop',
   opening: 'Connecting…',
@@ -191,6 +194,7 @@ const en = {
   enrollCodePh: 'leave empty if none',
   enrollBtn: 'Request access',
   enrollHint: 'Approve it in the server admin console — no secret copy-paste needed',
+  revokedHint: 'Submit a new access request below; once approved by the admin, access is restored — no manual token needed.',
   enrollBack: '← Back to one-click join',
   manualToken: 'Enter token manually (advanced)',
   cancelEnroll: 'Cancel request',
@@ -228,7 +232,7 @@ const S = {
   ok: { color: 'var(--dsw-alias-state-success-primary,#16a34a)', fontSize: 12 },
   link: { color: 'var(--dsw-alias-brand-primary,#4f6ef7)', textDecoration: 'underline' },
 };
-const STATE_COLORS = { ready: '#16a34a', connecting: '#d97706', reconnecting: '#d97706', error: '#dc2626', idle: '#6b7280' };
+const STATE_COLORS = { ready: '#16a34a', connecting: '#d97706', reconnecting: '#d97706', error: '#dc2626', 'token-revoked': '#dc2626', idle: '#6b7280' };
 const TUNNEL_STATE_COLORS = { running: '#16a34a', starting: '#d97706', backoff: '#d97706', error: '#dc2626', idle: '#6b7280' };
 
 function Switch(on, onClick) {
@@ -284,7 +288,7 @@ function RelaySettingsTab({ rpcCall, t }) {
       + (ts.tool ? ` · ${ts.tool}` : '');
     bannerColor = TUNNEL_STATE_COLORS[ts.phase] ?? TUNNEL_STATE_COLORS.idle;
   } else if (mode === 'relay') {
-    bannerText = phase === 'ready' ? t('stReady') : phase === 'reconnecting' ? t('stReconnecting') : phase === 'connecting' ? t('stConnecting') : phase === 'error' ? t('stError') : t('stIdle');
+    bannerText = phase === 'ready' ? t('stReady') : phase === 'reconnecting' ? t('stReconnecting') : phase === 'connecting' ? t('stConnecting') : phase === 'token-revoked' ? t('stRevoked') : phase === 'error' ? t('stError') : t('stIdle');
     bannerColor = STATE_COLORS[phase] ?? STATE_COLORS.idle;
   } else {
     bannerText = t('stIdle');
@@ -413,7 +417,15 @@ function RelaySettingsTab({ rpcCall, t }) {
       manualMode && !wanConfigured && !cfgEdit ? wanCfgForm : null)
     : null;
 
+  // 密钥失效横幅：明确告知 + 一键转申请流程（不再傻重试）
+  const revokedBanner = phase === 'token-revoked' && !wanOn
+    ? h('div', { style: { ...S.err, marginTop: 8, lineHeight: 1.6 } },
+      h('div', null, t('stRevoked')),
+      h('div', { style: { marginTop: 6 } }, t('revokedHint')))
+    : null;
+
   const wanBlock = h('div', { style: S.card },
+    revokedBanner,
     !wanOn ? h('div', null, enrollFormBlock, toggleManual, manualEntry) : wanHead,
     wanOn && cfgEdit ? wanEditForm : null,
     !wanOn ? wanStart : null,

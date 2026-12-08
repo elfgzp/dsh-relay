@@ -36,11 +36,38 @@ describe('dsh-relay-server', () => {
     assert.ok(res.includes('"ok":true'), res);
   });
 
-  test('错误 token 的 WS 握手 → 401', async () => {
+  test('错误 token 的 WS 握手 → 403（token-revoked，提示客户端停止重试重新申请）', async () => {
     const res = await rawExchange(
       `GET /__relay/ctl HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
       + `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n`
       + `x-relay-token: wrong-wrong-wrong\r\nConnection: close\r\n\r\n`);
+    assert.ok(res.includes('403'), res);
+    assert.ok(res.includes('token-revoked'), res);
+  });
+
+  test('正确 token 永远放行：即使同 IP 已被无效 token 打满限速锁', async () => {
+    // 用错误 token 打满 5 次触发锁定（按 X-Real-IP 计）
+    for (let i = 0; i < 6; i++) {
+      await rawExchange(
+        `GET /__relay/ctl HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
+        + `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n`
+        + `X-Real-IP: 203.0.113.77\r\n`
+        + `x-relay-token: wrong-wrong-wrong\r\nConnection: close\r\n\r\n`);
+    }
+    // 同一 X-Real-IP、正确 token：必须照常握手成功（101），不得被连坐 429
+    const res = await rawExchange(
+      `GET /__relay/ctl HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
+      + `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n`
+      + `X-Real-IP: 203.0.113.77\r\n`
+      + `x-relay-token: ${TOKEN}\r\nConnection: close\r\n\r\n`);
+    assert.ok(res.includes('101'), res);
+  });
+
+  test('无 token 的 WS 握手 → 401（旧 401 语义保留给未带 token 的请求）', async () => {
+    const res = await rawExchange(
+      `GET /__relay/ctl HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
+      + `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n`
+      + `X-Real-IP: 203.0.113.88\r\nConnection: close\r\n\r\n`);
     assert.ok(res.includes('401'), res);
   });
 

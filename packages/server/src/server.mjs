@@ -73,6 +73,12 @@ export function normalizeClients(raw) {
     seenId.add(id); seenToken.add(token);
     const out = { id, token, domain, name };
     if (Number.isFinite(c?.issuedAt)) out.issuedAt = c.issuedAt; // 密钥签发时间（自动轮换用）
+    // 旧 token 宽限期（重启后恢复，避免插件拿旧 token 被永久 401）
+    if (Array.isArray(c?.grace)) {
+      const now = Date.now();
+      const kept = c.grace.filter((e) => Array.isArray(e) && typeof e[0] === 'string' && Number.isFinite(e[1]) && e[1] > now);
+      if (kept.length) out.grace = kept;
+    }
     return out;
   });
 }
@@ -111,11 +117,13 @@ export function createRelayServer(overrides = {}) {
       clientIp: '',
       identity: null, // 客户端上报的身份档案 {hostname,os,macs,ips,version}
       /** @type {Map<string,number>} 轮换宽限期的旧 token -> 过期时间 */
-      graceTokens: new Map(),
+      graceTokens: new Map(Array.isArray(c.grace) ? c.grace : []),
       /** @type {Map<number,{ws:WebSocket, peer:net.Socket}>} 已绑定的手机流 */
       phoneConns: new Map(),
       /** @type {Set<WebSocket>} 空闲 data 连接 */
       idleData: new Set(),
+      /** @type {number} 数据池开始为空的时刻（0=池非空）；用于识别「在线但不可用」的半死连接 */
+      idleEmptySince: Date.now(),
     });
   }
   // registry 与 session 保持同一对象：轮换/改名即原地更新
@@ -234,18 +242,36 @@ export function createRelayServer(overrides = {}) {
     if (events.length > 200) events.splice(0, events.length - 200);
   }
 
-  // ---------- 密钥轮换（手动 + 自动；旧 token 宽限 10 分钟） ----------
+  // ---------- 密钥轮换（手动 + 自动；旧 token 宽限 GRACE_MS） ----------
+  // 旧 token 宽限窗口：给离线/正在重连的插件留出足够时间拿到新密钥。
+  // 原实现只有 10 分钟且只存内存——插件若在这 10 分钟内没连上（关机、断网、
+  // 进程重启），宽限一过就永久 401，只能人工改配置。这是「过一阵就突然不能用」的根因。
+  const GRACE_MS = 30 * 24 * 3600_000; // 30 天，覆盖插件任何可能的离线时长
   function rotateClient(s, reason) {
     const old = s.token;
     const token = crypto.randomBytes(24).toString('hex');
     s.token = token;
     s.issuedAt = Date.now();
-    if (!tokenEqual(old, token)) s.graceTokens.set(old, Date.now() + 10 * 60_000);
-    // 通过已认证的控制通道无感推送新密钥；推送丢失也没关系——旧 token 在宽限期内仍可用，
-    // 自动轮换的下个周期会再次触发（age 仍超阈值），自愈。
+    if (!tokenEqual(old, token)) {
+      s.graceTokens.set(old, Date.now() + GRACE_MS);
+    }
+    // 通过已认证的控制通道无感推送新密钥
     ctlSend(s, { type: 'rotate', token });
-    pushEvent('rotate', `客户端 ${s.id} 密钥已轮换（${reason}）`);
-    log(`token rotated for client ${s.id} (${reason})`);
+    // ★ 关键修复：轮换后必须落盘。原实现只改内存 + push，
+    // 容器一旦重启，registry 从 clients.json 重新读出旧 token，
+    // 而插件已切到新 token → 双向都认不出，永久 401。
+    let persisted = true;
+    let persistErr = '';
+    if (cfg.clientsFile) {
+      try {
+        persistClients();
+      } catch (e) {
+        persisted = false;
+        persistErr = e?.message ?? String(e);
+      }
+    }
+    pushEvent('rotate', `客户端 ${s.id} 密钥已轮换（${reason}）${persisted ? '' : '（落盘失败！）'}`);
+    log(`token rotated for client ${s.id} (${reason})${persisted ? '' : ` [NOT PERSISTED: ${persistErr}]`}`);
     return token;
   }
   const rotateTimer = setInterval(() => {
@@ -341,9 +367,10 @@ export function createRelayServer(overrides = {}) {
           ctl: null,
           clientIp: '',
           identity: null,
-          graceTokens: new Map(),
+          graceTokens: new Map(Array.isArray(c.grace) ? c.grace : []),
           phoneConns: new Map(),
           idleData: new Set(),
+          idleEmptySince: Date.now(),
         });
       }
       rebuilt.push(sessions.get(c.id));
@@ -360,6 +387,8 @@ export function createRelayServer(overrides = {}) {
         id: c.id, token: c.token, issuedAt: c.issuedAt,
         ...(c.domain ? { domain: c.domain } : {}),
         ...(c.name ? { name: c.name } : {}),
+        // 旧 token 宽限期一并落盘，保证宿主重启后仍能认出插件手上的旧 token
+        ...(c.graceTokens?.size ? { grace: [...c.graceTokens.entries()] } : {}),
       })),
     }, null, 2);
     writeFileSync(`${cfg.clientsFile}.tmp`, `${body}\n`, { mode: 0o600 });
@@ -501,11 +530,17 @@ export function createRelayServer(overrides = {}) {
         pendingCount: enrollPendingList().length,
         clients: registry.map((c) => {
           const s = sessions.get(c.id);
+          const ok = !!s?.ctl;
+          // 「在线但不可用」：控制通道活着，数据池却空着并且已经空了很久。
+          // 这种半死状态必须显式暴露出来，否则用户只会看到 connected=true 却拿到 503。
+          const idleMs = s?.idleEmptySince ? Date.now() - s.idleEmptySince : 0;
+          const degraded = ok && (s?.idleData.size ?? 0) === 0 && idleMs > 60_000;
           return {
             id: c.id,
             name: c.name || '',
             domain: c.domain,
-            connected: !!s?.ctl,
+            connected: ok,
+            degraded,
             phone: s?.phoneConns.size ?? 0,
             idle: s?.idleData.size ?? 0,
             tokenHint: `${c.token.slice(0, 6)}…`,
@@ -705,7 +740,32 @@ export function createRelayServer(overrides = {}) {
     json(res, 404, { ok: false, error: 'not-found' });
   }
 
-  // ---------- token 失败限速（按来源 IP） ----------
+  // ---------- token 失败限速（按真实来源 IP） ----------
+  // 经 openresty/nginx 反代时 socket.remoteAddress 恒为 127.0.0.1：一台设备错
+  // 几次就会把「所有外部客户端共用的这个 IP」锁住，正常客户端全部连坐 429。
+  // 因此信任内网/回环来源带来的 X-Real-IP（公网请求无法伪造：反代进内网前已被
+  // 覆盖为真实来源），公网直连则只信 socket 本身。
+  const TRUSTED_PROXY = new net.BlockList();
+  TRUSTED_PROXY.addSubnet('127.0.0.0', 8);
+  TRUSTED_PROXY.addSubnet('10.0.0.0', 8);
+  TRUSTED_PROXY.addSubnet('172.16.0.0', 12);
+  TRUSTED_PROXY.addSubnet('192.168.0.0', 16);
+  TRUSTED_PROXY.addSubnet(new net.SocketAddress({ address: 'fc00::1', family: 'ipv6' }), 7);
+  TRUSTED_PROXY.addSubnet(new net.SocketAddress({ address: '::1', family: 'ipv6' }), 128);
+  function clientRealIp(socket, headers) {
+    const sock = socket.remoteAddress ?? 'unknown';
+    try {
+      // 注意：Node 的 BlockList.check 对 IPv6 字符串会误判 false，必须传 SocketAddress
+      const addr = sock.includes(':') && sock.includes('/') === false && sock.includes('.') === false
+        ? new net.SocketAddress({ address: sock, family: 'ipv6' })
+        : sock;
+      if (sock !== 'unknown' && TRUSTED_PROXY.check(addr)) {
+        const xr = String(headers?.['x-real-ip'] ?? '').trim();
+        if (xr) return xr;
+      }
+    } catch { /* 非法地址格式按 socket 原样处理 */ }
+    return sock;
+  }
   const tokenFails = new Map();
   function failLockCheck(ip) {
     const now = Date.now();
@@ -747,9 +807,40 @@ export function createRelayServer(overrides = {}) {
       try { msg = JSON.parse(String(raw)); } catch { return; }
       if (msg?.type === 'ping') ws.send(JSON.stringify({ type: 'pong', t: msg.t ?? 0 }));
       else if (msg?.type === 'info') s.identity = sanitizeIdentity(msg.info) ?? s.identity;
+      alive = Date.now(); // 任何入站消息都算存活证据
     });
+
+    // ★ 控制通道存活检测（原实现完全没有，是「显示在线但其实连不上」的根因）：
+    // 插件异常退出、NAT 静默断链、对端掉电时，TCP 往往不会及时收到 FIN/RST，
+    // ws 的 close 永远不触发 → s.ctl 一直指向死连接 → 管理台显示在线，
+    // 但 idleData 早已为空，手机访问只能拿到 503 No tunnel available。
+    // 这里用「协议层 ping + 入站静默超时」双保险回收。
+    let alive = Date.now();
+    const CONTROL_IDLE_MS = 90_000; // 3 个心跳周期无任何入站 → 判定死亡
+    const heartbeat = setInterval(() => {
+      if (Date.now() - alive > CONTROL_IDLE_MS) {
+        log(`plugin control idle timeout (client=${s.id}) — recycling dead session`);
+        try { ws.terminate(); } catch { /* 忽略 */ }
+        dropOnce();
+        return;
+      }
+      try { ws.ping(); } catch { /* 忽略 */ }
+    }, 30_000);
+    heartbeat.unref?.();
+    ws.on('pong', () => { alive = Date.now(); });
+
     const drop = () => {
-      if (s.ctl === ws) s.ctl = null;
+      clearInterval(heartbeat);
+
+      // ★ 迟到 drop 保护：旧控制连接可能在新连接建立后才触发 close（TCP 半开、
+      // 或服务端主动 terminate 导致的异步回调）。此时 s.ctl 已经指向新连接，
+      // 如果继续执行下面的清理，就会把新连接刚建好的数据池和手机流全部干掉，
+      // 表现为「刚连上就被踢」，客户端只能不停重连 —— 用户看到的就是时好时坏。
+      if (s.ctl !== ws) {
+        log(`plugin control stale drop ignored (client=${s.id})`);
+        return;
+      }
+      s.ctl = null;
       log(`plugin control lost (client=${s.id})`);
       pushEvent('disconnect', `客户端 ${s.id} 连接断开`);
       // 控制连接没了：该客户端已绑定手机流的对端已死，全部关闭（浏览器会自动重试）
@@ -769,25 +860,52 @@ export function createRelayServer(overrides = {}) {
 
   function onDataSocket(s, ws) {
     s.idleData.add(ws);
-    ws.on('close', () => s.idleData.delete(ws));
+    s.idleEmptySince = 0; // 池非空
+    const gone = () => {
+      s.idleData.delete(ws);
+      if (s.idleData.size === 0 && !s.idleEmptySince) s.idleEmptySince = Date.now();
+    };
+    ws.on('close', gone);
     ws.on('error', () => { try { ws.close(); } catch { /* 忽略 */ } });
+    // 数据连接同样需要存活检测：NAT 静默断链时 close 不一定触发，
+    // 死连接会占着池子，让手机上来的流量被绑到死 socket 上（表现为页面卡住不返回）。
+    let alive = Date.now();
+    const hb = setInterval(() => {
+      if (Date.now() - alive > 90_000) { try { ws.terminate(); } catch { /* 忽略 */ } gone(); return; }
+      try { ws.ping(); } catch { /* 忽略 */ }
+    }, 30_000);
+    hb.unref?.();
+    ws.on('pong', () => { alive = Date.now(); });
+    ws.on('close', () => clearInterval(hb));
   }
 
   function handleUpgrade(req, socket, head) {
     const url = (req.url ?? '').split('?')[0];
-    const ip = socket.remoteAddress ?? 'unknown';
+    const ip = clientRealIp(socket, req.headers);
 
-    const lock = failLockCheck(ip);
-    if (lock.locked) {
-      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${lock.retryAfter}\r\nConnection: close\r\n\r\n`);
-      socket.destroy();
-      return;
-    }
+    // ★ 先验 token，再查限速：密钥正确的连接无条件放行。
+    // 反过来（先限速）时，一台拿错密钥的设备疯狂重试就会把共享来源 IP 锁死，
+    // 连累所有正常客户端一起吃 429 —— 2026-12-08 全线「重连中」的根因。
     const resolved = resolveByToken(req.headers['x-relay-token']);
     if (!resolved) {
-      recordTokenFail(ip);
-      log(`auth failed from ${ip} (${url})`);
-      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      const lock = failLockCheck(ip);
+      if (lock.locked) {
+        log(`rate-limited (locked ${lock.retryAfter}s) from ${ip} (${url})`);
+        socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${lock.retryAfter}\r\nConnection: close\r\n\r\n`);
+        socket.destroy();
+        return;
+      }
+      const hasToken = Boolean(String(req.headers['x-relay-token'] ?? '').trim());
+      if (hasToken) {
+        // 带了 token 但服务端不存在 → 语义 403：客户端应停止重试并重新申请接入，
+        // 而不是无脑退避重连（无效 token 重试一万次也不会通）。
+        recordTokenFail(ip);
+        log(`token rejected (403) from ${ip} (${url})`);
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nX-Relay-Error: token-revoked\r\n\r\n');
+      } else {
+        log(`auth failed (no token, 401) from ${ip} (${url})`);
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      }
       socket.destroy();
       return;
     }
@@ -823,6 +941,7 @@ export function createRelayServer(overrides = {}) {
       const ws = s.idleData.values().next().value;
       if (!ws) return null;
       s.idleData.delete(ws);
+      if (s.idleData.size === 0) s.idleEmptySince = Date.now(); // 池被取空，开始计空窗
       return ws;
     };
     let ws = take();
@@ -850,7 +969,31 @@ export function createRelayServer(overrides = {}) {
     const connId = ++s.connIdSeq;
     const ws = await bindDataConn(s);
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      replyRaw(socket, 'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nNo tunnel available\r\n');
+      // 半死会话要立刻清掉，别让管理台继续显示「在线」
+      const hadCtl = !!s.ctl;
+      if (s.ctl) {
+        log(`client ${s.id} has no usable data conn — marking control dead`);
+        try { s.ctl.terminate(); } catch { /* 忽略 */ }
+        s.ctl = null;
+      }
+      const why = hadCtl
+        ? '该电脑暂时没有可用的数据通道'
+        : '该电脑的隧道已掉线，正在重连';
+      const body = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`
+        + `<meta name="viewport" content="width=device-width,initial-scale=1"><title>DSH Relay · 暂时不可用</title>`
+        + `<style>body{font-family:system-ui,-apple-system,sans-serif;background:#f1f3f4;color:#202124;margin:0;`
+        + `display:flex;min-height:100vh;align-items:center;justify-content:center}`
+        + `@media (prefers-color-scheme:dark){body{background:#101418;color:#e8eaed}a{color:#8ab4f8!important}}`
+        + `.box{width:min(420px,90vw);text-align:center}h1{font-size:17px;margin:0 0 10px}`
+        + `p{opacity:.75;font-size:13px;line-height:1.7;margin:0 0 18px}`
+        + `a{display:inline-block;padding:10px 16px;border-radius:10px;background:#1a73e8;color:#fff;text-decoration:none;font-size:13px}</style>`
+        + `</head><body><div class="box"><h1>${why}</h1>`
+        + `<p>这台电脑上的 DSH 插件当前不在线，或连接刚刚断开。<br>等几秒后刷新，或回到入口页换一台电脑。</p>`
+        + `<a href="/_/">← 返回选择电脑</a></div></body></html>`;
+      const buf = Buffer.from(body, 'utf8');
+      replyRaw(socket,
+        `HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html; charset=utf-8\r\n`
+        + `Cache-Control: no-store\r\nConnection: close\r\nContent-Length: ${buf.length}\r\n\r\n${body}`);
       return;
     }
     s.phoneConns.set(connId, { ws, peer: socket });

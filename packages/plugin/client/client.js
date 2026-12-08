@@ -117,6 +117,7 @@ var zh = {
   stReconnecting: "\u8FDE\u63A5\u4E2D\u65AD\uFF0C\u81EA\u52A8\u91CD\u8FDE\u4E2D",
   stIdle: "\u672A\u5F00\u542F",
   stError: "\u8FDE\u63A5\u9519\u8BEF",
+  stRevoked: "\u5BC6\u94A5\u5DF2\u5931\u6548\uFF08\u670D\u52A1\u7AEF\u5DF2\u5220\u9664/\u66F4\u6362\u672C\u673A\u5BC6\u94A5\uFF09\uFF0C\u5DF2\u505C\u6B62\u81EA\u52A8\u91CD\u8FDE",
   openRelay: "\u5F00\u542F\u5916\u7F51\u8BBF\u95EE",
   stopRelay: "\u505C\u6B62",
   opening: "\u8FDE\u63A5\u4E2D\u2026",
@@ -193,6 +194,7 @@ var zh = {
   enrollCodePh: "\u6CA1\u6709\u53EF\u7559\u7A7A",
   enrollBtn: "\u7533\u8BF7\u63A5\u5165",
   enrollHint: "\u7BA1\u7406\u5458\u5728\u670D\u52A1\u7AEF\u7BA1\u7406\u53F0\u6279\u51C6\u540E\u81EA\u52A8\u5B8C\u6210\u914D\u7F6E\uFF0C\u65E0\u9700\u590D\u5236\u5BC6\u94A5\u4E32",
+  revokedHint: "\u5728\u4E0B\u65B9\u91CD\u65B0\u63D0\u4EA4\u63A5\u5165\u7533\u8BF7\uFF0C\u7BA1\u7406\u5458\u6279\u51C6\u540E\u5373\u6062\u590D\uFF0C\u65E0\u9700\u624B\u52A8\u586B\u5BC6\u94A5\u3002",
   enrollBack: "\u2190 \u8FD4\u56DE\u4E00\u952E\u63A5\u5165",
   manualToken: "\u624B\u52A8\u586B\u5199 Token\uFF08\u9AD8\u7EA7\uFF09",
   cancelEnroll: "\u53D6\u6D88\u7533\u8BF7",
@@ -215,6 +217,7 @@ var en = {
   stReconnecting: "Connection lost, reconnecting",
   stIdle: "Off",
   stError: "Connection error",
+  stRevoked: "Token revoked by server \u2014 auto-retry stopped, please re-enroll",
   openRelay: "Enable internet access",
   stopRelay: "Stop",
   opening: "Connecting\u2026",
@@ -291,6 +294,7 @@ var en = {
   enrollCodePh: "leave empty if none",
   enrollBtn: "Request access",
   enrollHint: "Approve it in the server admin console \u2014 no secret copy-paste needed",
+  revokedHint: "Submit a new access request below; once approved by the admin, access is restored \u2014 no manual token needed.",
   enrollBack: "\u2190 Back to one-click join",
   manualToken: "Enter token manually (advanced)",
   cancelEnroll: "Cancel request",
@@ -326,7 +330,7 @@ var S = {
   ok: { color: "var(--dsw-alias-state-success-primary,#16a34a)", fontSize: 12 },
   link: { color: "var(--dsw-alias-brand-primary,#4f6ef7)", textDecoration: "underline" }
 };
-var STATE_COLORS = { ready: "#16a34a", connecting: "#d97706", reconnecting: "#d97706", error: "#dc2626", idle: "#6b7280" };
+var STATE_COLORS = { ready: "#16a34a", connecting: "#d97706", reconnecting: "#d97706", error: "#dc2626", "token-revoked": "#dc2626", idle: "#6b7280" };
 var TUNNEL_STATE_COLORS = { running: "#16a34a", starting: "#d97706", backoff: "#d97706", error: "#dc2626", idle: "#6b7280" };
 function Switch(on, onClick) {
   return (0, import_react.createElement)(
@@ -427,7 +431,7 @@ function RelaySettingsTab({ rpcCall, t }) {
     bannerText = (ts.phase === "running" ? t("tunnelStateRunning") : ts.phase === "starting" ? t("tunnelStateStarting") : ts.phase === "backoff" ? t("tunnelStateBackoff") : ts.phase === "error" ? t("tunnelStateError") : t("tunnelStateIdle")) + (ts.tool ? ` \xB7 ${ts.tool}` : "");
     bannerColor = TUNNEL_STATE_COLORS[ts.phase] ?? TUNNEL_STATE_COLORS.idle;
   } else if (mode === "relay") {
-    bannerText = phase === "ready" ? t("stReady") : phase === "reconnecting" ? t("stReconnecting") : phase === "connecting" ? t("stConnecting") : phase === "error" ? t("stError") : t("stIdle");
+    bannerText = phase === "ready" ? t("stReady") : phase === "reconnecting" ? t("stReconnecting") : phase === "connecting" ? t("stConnecting") : phase === "token-revoked" ? t("stRevoked") : phase === "error" ? t("stError") : t("stIdle");
     bannerColor = STATE_COLORS[phase] ?? STATE_COLORS.idle;
   } else {
     bannerText = t("stIdle");
@@ -634,9 +638,16 @@ function RelaySettingsTab({ rpcCall, t }) {
     cfgEdit ? wanEditForm : null,
     manualMode && !wanConfigured && !cfgEdit ? wanCfgForm : null
   ) : null;
+  const revokedBanner = phase === "token-revoked" && !wanOn ? (0, import_react.createElement)(
+    "div",
+    { style: { ...S.err, marginTop: 8, lineHeight: 1.6 } },
+    (0, import_react.createElement)("div", null, t("stRevoked")),
+    (0, import_react.createElement)("div", { style: { marginTop: 6 } }, t("revokedHint"))
+  ) : null;
   const wanBlock = (0, import_react.createElement)(
     "div",
     { style: S.card },
+    revokedBanner,
     !wanOn ? (0, import_react.createElement)("div", null, enrollFormBlock, toggleManual, manualEntry) : wanHead,
     wanOn && cfgEdit ? wanEditForm : null,
     !wanOn ? wanStart : null,
