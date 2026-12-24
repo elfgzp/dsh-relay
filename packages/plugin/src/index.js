@@ -111,13 +111,24 @@ export function apply(ctx, config = {}, internals = {}) {
       logger.info('dsh-relay: relay ready | 中继已就绪');
     },
     // dsh web 浏览器会话启动 token：新版 dsh 要求根路径带一次 ?token= 换会话 cookie。
-    // token 每次进程启动都变，必须实时从 connection 服务取（方法形式调用，勿丢 this）。
+    // token 每次进程启动都变，必须实时取。
+    // 0.2.x：ctx.connection.authenticatedUrl(baseUrl) 直接给带 token 的 URL。
+    // 0.3.0：该 API 移入 host-authentication-token 插件（BrowserAuth 实例，不挂 ctx），
+    // 官方取法是 emit webserver/entry-url 事件同步收集（照抄 dsh-client-remote-connection）。
     launchToken: internals.launchToken ?? (() => {
       try {
-        const fn = ctx.connection?.authenticatedUrl;
-        if (typeof fn !== 'function') return '';
-        const url = new URL(fn.call(ctx.connection, `http://127.0.0.1:${dshPort}`));
-        return url.searchParams.get('token') ?? '';
+        if (typeof ctx.connection?.authenticatedUrl === 'function') {
+          const url = new URL(ctx.connection.authenticatedUrl(`http://127.0.0.1:${dshPort}`));
+          return url.searchParams.get('token') ?? '';
+        }
+        // dsh >= 0.3.0：emit 收集带 token 的入口 URL
+        if (!ctx.webServer) return '';
+        const entries = [];
+        ctx.emit(ctx.webServer, 'webserver/entry-url', `http://127.0.0.1:${dshPort}`, entries);
+        const token = entries
+          .map((entry) => { try { return new URL(entry.url).searchParams.get('token'); } catch { return null; } })
+          .find(Boolean);
+        return token ?? '';
       } catch {
         return '';
       }
