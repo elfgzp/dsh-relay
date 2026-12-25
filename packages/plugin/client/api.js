@@ -3,6 +3,7 @@ export const RELAY_RPC_CHANNEL = '/dsh-relay';
 
 export const RELAY_ENDPOINTS = Object.freeze({
   status: 'relay.status',
+  peers: 'relay.peers',
   relayStart: 'relay.start',
   relayStop: 'relay.stop',
   relaySetConfig: 'relay.setConfig',
@@ -30,6 +31,8 @@ const TUNNEL_PHASES = ['idle', 'starting', 'running', 'backoff', 'error'];
 export function redactStatus(s) {
   const ts = s?.tunnelState && typeof s.tunnelState === 'object' ? s.tunnelState : {};
   const tcfg = s?.tunnelConfig && typeof s.tunnelConfig === 'object' ? s.tunnelConfig : {};
+  // 在线机器清单：老 host / 老服务端没有该字段 → 空兜底，选择器只显示「此计算机」不报错
+  const rawPeers = Array.isArray(s?.peers) ? s.peers : [];
   return {
     proxyRunning: s?.proxyRunning === true,
     proxyPort: s?.proxyPort ?? null,
@@ -72,5 +75,13 @@ export function redactStatus(s) {
     publicPinCustom: s?.publicPinCustom === true,
     lanPinCustom: s?.lanPinCustom === true,
     enroll: s?.enroll ?? { phase: 'idle', detail: '' },
+    peers: rawPeers.map((p) => ({
+      id: typeof p?.id === 'string' ? p.id : '',
+      name: typeof p?.name === 'string' ? p.name : '',
+      hostname: typeof p?.hostname === 'string' ? p.hostname : '',
+      os: typeof p?.os === 'string' ? p.os : '',
+      online: p?.online === true,
+    })),
+    self: typeof s?.self === 'string' ? s.self : null,
   };
 }

@@ -112,6 +112,9 @@ export class RelayClient {
     this.pingTimer = null;
     this.lastPong = 0;
     this.server = null; // { server, pool, phone, uptime }
+    // 在线机器清单（服务端 peers 帧）：{ self, peers:[{id,name,hostname,os,online}] }
+    // 老服务端不发这一帧 → 保持 null，RPC 侧做空兜底（不报错）。
+    this.peers = null;
     this.phase = 'idle'; // idle | connecting | ready | reconnecting | error
     this.detail = '';
     this.startedAt = null;
@@ -163,6 +166,7 @@ export class RelayClient {
     this.attempts = 0;
     this.nextRetryAt = null;
     this.server = null;
+    this.peers = null;
     this._emit({ phase: 'idle', detail: '', attempts: 0, nextRetryAt: null, server: null });
   }
 
@@ -224,8 +228,25 @@ export class RelayClient {
       let msg;
       try { msg = JSON.parse(String(raw)); } catch { return; }
       if (msg.type === 'pong') this.lastPong = Date.now();
-      else if (msg.type === 'hello') this.server = { name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client, portal: msg.portal === true };
+      else if (msg.type === 'hello') this.server = { ...(this.server ?? {}), name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client, portal: msg.portal === true };
       else if (msg.type === 'stats') this.server = { ...this.server, phone: msg.phone, idle: msg.idle, uptime: msg.uptime };
+      else if (msg.type === 'peers') {
+        // 在线机器清单（服务端广播）。只含公开身份：id/name/hostname/os/online。
+        // 老服务端不发这一帧 → 保持 null，RPC 侧空兜底（不报错）。
+        const peers = Array.isArray(msg.peers)
+          ? msg.peers.map((p) => ({
+              id: String(p?.id ?? ''),
+              name: String(p?.name ?? ''),
+              hostname: String(p?.hostname ?? ''),
+              os: String(p?.os ?? ''),
+              online: p?.online === true,
+            }))
+          : [];
+        this.peers = { self: typeof msg.self === 'string' ? msg.self : null, peers };
+        // 同时挂到 server 快照上：RPC（relay.peers）只读 server 快照，
+        // 不必让 service 层直接摸 RelayClient 实例。
+        this.server = { ...(this.server ?? {}), peers: this.peers };
+      }
       else if (msg.type === 'rotate' && typeof msg.token === 'string' && msg.token.length >= 16 && !tokenEqualStr(msg.token, this.token)) {
         // 服务端轮换密钥：持久化新密钥并用它重建全部连接（旧 token 有 10 分钟宽限兜底）
         this.log('relay: server rotated token, switching credentials');
@@ -238,7 +259,7 @@ export class RelayClient {
           this.start();
         });
       }
-      if (msg.type === 'hello' || msg.type === 'stats') this._emit({ server: this.server });
+      if (msg.type === 'hello' || msg.type === 'stats' || msg.type === 'peers') this._emit({ server: this.server });
     });
     const drop = (err) => this._ctlFail(err ?? new Error('control connection lost'));
     // once 守卫：close 与 error 对同一连接可能各触发一次，_ctlFail 只能跑一次

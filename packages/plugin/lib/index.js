@@ -8573,8 +8573,15 @@ function createRelayProxy({
             if ((req.url || "").includes("token=")) limiter.record(ip);
             if (isHtmlRequest(req)) {
               const rl = limiter.status(ip);
+              const cookies = parseCookies(req.headers.cookie);
+              let qTok = null;
+              try {
+                qTok = new URL(req.url || "/", "http://x").searchParams.get("token");
+              } catch {
+              }
+              const presented = Boolean(cookies[AUTH_COOKIE]) || Boolean(qTok);
               res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-              res.end(loginPageHtml(rl.locked ? "locked" : true, kind === "public", rl.retryAfter));
+              res.end(loginPageHtml(rl.locked ? "locked" : presented, kind === "public", rl.retryAfter));
             } else {
               res.writeHead(401, { "content-type": "application/json" });
               res.end('{"error":"unauthorized"}');
@@ -8947,6 +8954,7 @@ var RelayClient = class {
     this.pingTimer = null;
     this.lastPong = 0;
     this.server = null;
+    this.peers = null;
     this.phase = "idle";
     this.detail = "";
     this.startedAt = null;
@@ -9004,6 +9012,7 @@ var RelayClient = class {
     this.attempts = 0;
     this.nextRetryAt = null;
     this.server = null;
+    this.peers = null;
     this._emit({ phase: "idle", detail: "", attempts: 0, nextRetryAt: null, server: null });
   }
   dispose() {
@@ -9074,9 +9083,19 @@ var RelayClient = class {
         return;
       }
       if (msg.type === "pong") this.lastPong = Date.now();
-      else if (msg.type === "hello") this.server = { name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client, portal: msg.portal === true };
+      else if (msg.type === "hello") this.server = { ...this.server ?? {}, name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client, portal: msg.portal === true };
       else if (msg.type === "stats") this.server = { ...this.server, phone: msg.phone, idle: msg.idle, uptime: msg.uptime };
-      else if (msg.type === "rotate" && typeof msg.token === "string" && msg.token.length >= 16 && !tokenEqualStr(msg.token, this.token)) {
+      else if (msg.type === "peers") {
+        const peers = Array.isArray(msg.peers) ? msg.peers.map((p) => ({
+          id: String(p?.id ?? ""),
+          name: String(p?.name ?? ""),
+          hostname: String(p?.hostname ?? ""),
+          os: String(p?.os ?? ""),
+          online: p?.online === true
+        })) : [];
+        this.peers = { self: typeof msg.self === "string" ? msg.self : null, peers };
+        this.server = { ...this.server ?? {}, peers: this.peers };
+      } else if (msg.type === "rotate" && typeof msg.token === "string" && msg.token.length >= 16 && !tokenEqualStr(msg.token, this.token)) {
         this.log("relay: server rotated token, switching credentials");
         this.token = msg.token;
         try {
@@ -9089,7 +9108,7 @@ var RelayClient = class {
           this.start();
         });
       }
-      if (msg.type === "hello" || msg.type === "stats") this._emit({ server: this.server });
+      if (msg.type === "hello" || msg.type === "stats" || msg.type === "peers") this._emit({ server: this.server });
     });
     const drop = (err) => this._ctlFail(err ?? new Error("control connection lost"));
     let ctlDead = false;
@@ -10534,6 +10553,18 @@ function createRelayService({
     enrollState() {
       return enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: "idle", detail: "" };
     },
+    /**
+     * 在线机器清单（服务端 peers 帧的快照）。
+     * 结构 { self, peers:[{id,name,hostname,os,online}] } —— 只含公开身份。
+     * 老服务端不发 peers 帧 / 还没连上 → { self: null, peers: [] }（空兜底，不报错）。
+     */
+    peers() {
+      const p = client?.peers ?? client?.server?.peers ?? null;
+      return {
+        self: typeof p?.self === "string" ? p.self : null,
+        peers: Array.isArray(p?.peers) ? p.peers : []
+      };
+    },
     /** 重启后自动恢复：按持久化的接入方式（mode）重新拉起；无标记则不动。 */
     async restoreIfNeeded() {
       try {
@@ -10572,6 +10603,7 @@ function createRelayService({
       const tSnap = tunnel?.snapshot() ?? tunnelState;
       const tunnelUrl = tSnap.publicUrl || "";
       const tcfg = getTunnelConfig();
+      const peers = this.peers();
       return {
         proxyRunning: true,
         proxyPort: p.port,
@@ -10594,7 +10626,10 @@ function createRelayService({
         tunnelQr: tunnelUrl ? await qrCached(tunnelUrl) : null,
         tunnelState: tSnap,
         tunnelConfig: { tool: tcfg.tool, binPath: tcfg.binPath, config: tcfg.config },
-        enroll: enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: "idle", detail: "" }
+        enroll: enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: "idle", detail: "" },
+        // 在线机器清单（老服务端 → 空数组兜底；设置页选择器据此渲染）
+        peers: peers.peers,
+        self: peers.self
       };
     },
     async dispose() {
@@ -11049,6 +11084,10 @@ function apply(ctx, config = {}, internals = {}) {
     switch (endpoint) {
       case "relay.status":
         return await statusPayload();
+      // 在线机器清单（服务端 peers 帧快照）：{ self, peers:[{id,name,hostname,os,online}] }
+      // 走既有 /dsh-relay/ 前缀路由与 loopback 栅栏 —— 不新增任何免鉴权 HTTP 面。
+      case "relay.peers":
+        return ok(service.peers());
       case "relay.start": {
         if (payload?.confirm !== true) {
           return fail2("\u5F00\u542F\u524D\u8BF7\u786E\u8BA4\u5B89\u5168\u63D0\u793A | please confirm the security notice first");

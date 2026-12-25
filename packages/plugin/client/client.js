@@ -36,6 +36,7 @@ var import_react = require("react");
 var RELAY_RPC_CHANNEL = "/dsh-relay";
 var RELAY_ENDPOINTS = Object.freeze({
   status: "relay.status",
+  peers: "relay.peers",
   relayStart: "relay.start",
   relayStop: "relay.stop",
   relaySetConfig: "relay.setConfig",
@@ -60,6 +61,7 @@ var TUNNEL_PHASES = ["idle", "starting", "running", "backoff", "error"];
 function redactStatus(s) {
   const ts = s?.tunnelState && typeof s.tunnelState === "object" ? s.tunnelState : {};
   const tcfg = s?.tunnelConfig && typeof s.tunnelConfig === "object" ? s.tunnelConfig : {};
+  const rawPeers = Array.isArray(s?.peers) ? s.peers : [];
   return {
     proxyRunning: s?.proxyRunning === true,
     proxyPort: s?.proxyPort ?? null,
@@ -101,7 +103,15 @@ function redactStatus(s) {
     lanToken: s?.lanToken ?? null,
     publicPinCustom: s?.publicPinCustom === true,
     lanPinCustom: s?.lanPinCustom === true,
-    enroll: s?.enroll ?? { phase: "idle", detail: "" }
+    enroll: s?.enroll ?? { phase: "idle", detail: "" },
+    peers: rawPeers.map((p) => ({
+      id: typeof p?.id === "string" ? p.id : "",
+      name: typeof p?.name === "string" ? p.name : "",
+      hostname: typeof p?.hostname === "string" ? p.hostname : "",
+      os: typeof p?.os === "string" ? p.os : "",
+      online: p?.online === true
+    })),
+    self: typeof s?.self === "string" ? s.self : null
   };
 }
 

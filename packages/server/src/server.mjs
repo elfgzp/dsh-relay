@@ -189,6 +189,36 @@ export function createRelayServer(overrides = {}) {
     try { s.ctl?.send(JSON.stringify(obj)); } catch { /* 连接正断 */ }
   }
 
+  // ---------- peers 快照（在线机器清单） ----------
+  // 【红线】peers 帧会广播给**每一个**已连接的插件：只放公开身份
+  // （id / 显示名 / hostname / os / 在线状态），绝不放 token / PIN / domain ——
+  // 那三样是凭据，进广播等于泄露给所有机器。
+  // 刻意不走 /__relay/status：那个端点免鉴权，把身份清单塞进去会扩大免鉴权枚举面。
+  function peersSnapshot() {
+    const out = [];
+    for (const s of sessions.values()) {
+      out.push({
+        id: s.id,
+        name: String(s.name ?? '').slice(0, 64),
+        hostname: String(s.identity?.hostname ?? '').slice(0, 64),
+        os: String(s.identity?.os ?? '').slice(0, 64),
+        online: !!s.ctl,
+      });
+    }
+    return out;
+  }
+  /** 向每个已连接的插件 ctl 推一帧 peers（self = 该插件自己的 client id）。 */
+  function broadcastPeers() {
+    const peers = peersSnapshot();
+    let n = 0;
+    for (const s of sessions.values()) {
+      if (!s.ctl) continue;
+      ctlSend(s, { type: 'peers', self: s.id, peers });
+      n += 1;
+    }
+    if (n) log(`peers broadcast to ${n} plugin(s)`); // 只记条数，不落 peers 内容
+  }
+
   // ---------- 管理面（WebUI + API，路径 /__relay/admin/*） ----------
   // 管理密码：env > 文件 > 自动生成落盘（日志打印一次）。与插件 token、手机 PIN 完全独立。
   let adminPassword = cfg.adminPassword;
@@ -590,6 +620,7 @@ export function createRelayServer(overrides = {}) {
       r.status = 'approved';
       r.result = { clientId: unique, token };
       sessions.get(unique).identity = r.info; // 申请时的身份档案直接入档
+      broadcastPeers(); // 新客户端入册 → 刷新在线清单（identity 已有 hostname/os）
       pushEvent('enroll', `已批准接入：${r.info?.hostname || unique} → 客户端「${unique}」`);
       log(`enroll approved: ${unique} (${r.info?.hostname})`);
       json(res, 200, { ok: true, clientId: unique });
@@ -675,6 +706,7 @@ export function createRelayServer(overrides = {}) {
       }
       log(`admin: client "${id}" added (domain=${domain || '(default 裸IP)'})`);
       pushEvent('clients', `管理员创建客户端「${id}」${domain ? `（域名 ${domain}）` : '（默认·裸IP）'}`);
+      broadcastPeers(); // 注册表变了 → 刷新在线清单
       json(res, 200, { ok: true, token }); // token 只在这里完整返回一次
       return;
     }
@@ -714,6 +746,7 @@ export function createRelayServer(overrides = {}) {
       }
       log(`admin: client "${s.id}" renamed to "${name || '(id)'}"`);
       pushEvent('clients', name ? `客户端「${s.id}」显示名改为「${name}」` : `客户端「${s.id}」显示名已清除（回退用 ID）`);
+      broadcastPeers(); // 显示名变了 → 刷新在线清单
       json(res, 200, { ok: true, name });
       return;
     }
@@ -734,6 +767,7 @@ export function createRelayServer(overrides = {}) {
       }
       log(`admin: client "${id}" removed`);
       pushEvent('clients', `管理员删除客户端「${id}」`);
+      broadcastPeers(); // 客户端被删 → 刷新在线清单
       json(res, 200, { ok: true });
       return;
     }
@@ -797,6 +831,8 @@ export function createRelayServer(overrides = {}) {
     }
     s.ctl = ws;
     ws.send(JSON.stringify({ type: 'hello', server: `dsh-relay-server/${PKG_VERSION}`, protocol: 1, client: s.id, pool: settings.poolHint, portal: true }));
+    // hello 之后立刻补一帧 peers（在线机器清单）——只含公开身份，不含 token/PIN/domain
+    broadcastPeers();
     // 客户端还在用旧 token（轮换推送丢了）：立刻补发新密钥，形成闭环
     if (usedGrace) ctlSend(s, { type: 'rotate', token: s.token });
     ctlSend(s, { type: 'stats', ...clientStats(s) });
@@ -806,7 +842,13 @@ export function createRelayServer(overrides = {}) {
       let msg;
       try { msg = JSON.parse(String(raw)); } catch { return; }
       if (msg?.type === 'ping') ws.send(JSON.stringify({ type: 'pong', t: msg.t ?? 0 }));
-      else if (msg?.type === 'info') s.identity = sanitizeIdentity(msg.info) ?? s.identity;
+      else if (msg?.type === 'info') {
+        const next = sanitizeIdentity(msg.info);
+        // 身份档案变了（hostname/os）才广播；重复的同一份 info 不刷屏
+        const changed = JSON.stringify(next ?? null) !== JSON.stringify(s.identity ?? null);
+        s.identity = next ?? s.identity;
+        if (changed) broadcastPeers();
+      }
       alive = Date.now(); // 任何入站消息都算存活证据
     });
 
@@ -850,6 +892,7 @@ export function createRelayServer(overrides = {}) {
       }
       for (const ws2 of [...s.idleData]) { try { ws2.close(1001, 'plugin offline'); } catch { /* 忽略 */ } }
       s.idleData.clear();
+      broadcastPeers(); // 有机器下线 → 刷新在线清单（该机 online 变 false）
     };
     // once 守卫：close/error 对同一连接各触发一次，drop 只能执行一次
     let ctlDropped = false;

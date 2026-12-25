@@ -75,6 +75,32 @@ function get(path, cookie) {
   });
 }
 
+function postForm(path, fields) {
+  const body = new URLSearchParams(fields).toString();
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: PORT_PROXY,
+        path,
+        method: 'POST',
+        headers: {
+          host: HOST,
+          'content-type': 'application/x-www-form-urlencoded',
+          'content-length': Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let out = '';
+        res.on('data', (c) => { out += c; });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: out }));
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 describe('proxy 会话握手自愈', () => {
   test('stripDshAuthCookies：只剥 dsh-auth-*，保留其它 cookie', () => {
     assert.equal(stripDshAuthCookies('dsh-auth-x=old; dsh_relay_auth=keep; foo=bar'), 'dsh_relay_auth=keep; foo=bar');
@@ -126,5 +152,26 @@ describe('proxy 会话握手自愈', () => {
     } finally {
       await p2.close();
     }
+  });
+});
+
+describe('PIN 登录页文案', () => {
+  test('首次访问（无 cookie 无 ?token=）→ 只给输入框，不提示「密码错误」', async () => {
+    const res = await get('/');
+    assert.equal(res.status, 200, '未认证 GET 应返回 PIN 页');
+    assert.ok(res.body.includes('action="/auth/login"'), '应渲染 PIN 输入表单');
+    assert.ok(!res.body.includes('Wrong PIN'), '首次访问不得提示密码错误');
+  });
+
+  test('带错 ?token= → 提示「密码错误」', async () => {
+    const res = await get('/?token=00000000');
+    assert.equal(res.status, 200, '未认证 GET 应返回 PIN 页');
+    assert.ok(res.body.includes('Wrong PIN'), '带错 token 应提示密码错误');
+  });
+
+  test('POST 错密码 → 提示「密码错误」', async () => {
+    const res = await postForm('/auth/login', { token: '00000000' });
+    assert.equal(res.status, 200, '登录失败应回到 PIN 页');
+    assert.ok(res.body.includes('Wrong PIN'), '登录失败应提示密码错误');
   });
 });

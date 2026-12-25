@@ -153,6 +153,11 @@ export function apply(ctx, config = {}, internals = {}) {
       case 'relay.status':
         return await statusPayload();
 
+      // 在线机器清单（服务端 peers 帧快照）：{ self, peers:[{id,name,hostname,os,online}] }
+      // 走既有 /dsh-relay/ 前缀路由与 loopback 栅栏 —— 不新增任何免鉴权 HTTP 面。
+      case 'relay.peers':
+        return ok(service.peers());
+
       case 'relay.start': {
         if (payload?.confirm !== true) {
           return fail('开启前请确认安全提示 | please confirm the security notice first');

@@ -383,8 +383,14 @@ export function createRelayProxy({
             if ((req.url || '').includes('token=')) limiter.record(ip);
             if (isHtmlRequest(req)) {
               const rl = limiter.status(ip);
+              // 「首次访问」与「凭据不匹配」是两回事：只有本次请求真的带过凭据
+              // （relay cookie 或 ?token=）才提示密码错误；首次访问只展示输入框。
+              const cookies = parseCookies(req.headers.cookie);
+              let qTok = null;
+              try { qTok = new URL(req.url || '/', 'http://x').searchParams.get('token'); } catch { /* 无 */ }
+              const presented = Boolean(cookies[AUTH_COOKIE]) || Boolean(qTok);
               res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-              res.end(loginPageHtml(rl.locked ? 'locked' : true, kind === 'public', rl.retryAfter));
+              res.end(loginPageHtml(rl.locked ? 'locked' : presented, kind === 'public', rl.retryAfter));
             } else {
               res.writeHead(401, { 'content-type': 'application/json' });
               res.end('{"error":"unauthorized"}');

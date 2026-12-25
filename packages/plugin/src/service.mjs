@@ -447,6 +447,19 @@ export function createRelayService({
       return enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: 'idle', detail: '' };
     },
 
+    /**
+     * 在线机器清单（服务端 peers 帧的快照）。
+     * 结构 { self, peers:[{id,name,hostname,os,online}] } —— 只含公开身份。
+     * 老服务端不发 peers 帧 / 还没连上 → { self: null, peers: [] }（空兜底，不报错）。
+     */
+    peers() {
+      const p = client?.peers ?? client?.server?.peers ?? null;
+      return {
+        self: typeof p?.self === 'string' ? p.self : null,
+        peers: Array.isArray(p?.peers) ? p.peers : [],
+      };
+    },
+
     /** 重启后自动恢复：按持久化的接入方式（mode）重新拉起；无标记则不动。 */
     async restoreIfNeeded() {
       try {
@@ -485,6 +498,7 @@ export function createRelayService({
       const tSnap = tunnel?.snapshot() ?? tunnelState;
       const tunnelUrl = tSnap.publicUrl || '';
       const tcfg = getTunnelConfig();
+      const peers = this.peers();
       return {
         proxyRunning: true,
         proxyPort: p.port,
@@ -508,6 +522,9 @@ export function createRelayService({
         tunnelState: tSnap,
         tunnelConfig: { tool: tcfg.tool, binPath: tcfg.binPath, config: tcfg.config },
         enroll: enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: 'idle', detail: '' },
+        // 在线机器清单（老服务端 → 空数组兜底；设置页选择器据此渲染）
+        peers: peers.peers,
+        self: peers.self,
       };
     },
 
