@@ -3,12 +3,18 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 
 process.env.RELAY_INSECURE = '1';
-const { createRelayServer } = await import('/root/tmp/dsh-relay-work/packages/server/src/server.mjs');
-const { RelayClient } = await import('/root/tmp/dsh-relay-work/packages/plugin/src/relay.mjs');
+// Resolve from the test file's own location so the suite works in any checkout,
+// CI workspace, or fork — the original hard-coded author-machine paths broke
+// every run outside /root/tmp/dsh-relay-work.
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const asModule = (p) => pathToFileURL(p).href;
+const { createRelayServer } = await import(asModule(join(repoRoot, 'packages/server/src/server.mjs')));
+const { RelayClient } = await import(asModule(join(repoRoot, 'packages/plugin/src/relay.mjs')));
 
 const GOOD = 'good-token-0123456789abcdef';
 const BAD = 'revoked-token-0123456789abcd';
