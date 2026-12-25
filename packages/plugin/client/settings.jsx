@@ -1,8 +1,8 @@
 // dsh-relay 设置页 v3：围绕「接入方式」自有的信息架构设计
 //   顶部状态横幅（按接入方式感知）→ 接入方式（模式卡片：自建服务端 / 外接隧道 + 仅局域网行）→ 局域网 → 高级
 // 与平台设计令牌对齐，但布局与交互为本项目原创。
-import { createElement as h, useEffect, useRef, useState } from 'react';
-import { RELAY_RPC_CHANNEL, RELAY_ENDPOINTS, redactStatus } from './api.js';
+import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { RELAY_RPC_CHANNEL, RELAY_ENDPOINTS, redactStatus, relayLocationEntries, relayPeerDisplayName } from './api.js';
 
 const name = 'dsh-relay';
 const inject = ['connection', 'slots', 'locale'];
@@ -106,6 +106,15 @@ const zh = {
   cancel: '取消',
   copy: '复制',
   errPrefix: '出错了：',
+  // ---- P2：工作位置（切换整机） ----
+  locationTitle: '工作位置',
+  switchHint: '切换会重新载入页面并断开当前连接，未发送的草稿会丢失',
+  thisComputer: '此计算机',
+  remoteHint: '远程',
+  currentVia: '当前：{name}（你正在通过中继访问它）',
+  originBadge: '你正在访问 {name}（经 dsh-relay 中继）',
+  localDirect: '本机直连（未通过中继）',
+  offlineBadge: '离线',
 };
 
 const en = {
@@ -207,6 +216,15 @@ const en = {
   cancel: 'Cancel',
   copy: 'Copy',
   errPrefix: 'Error: ',
+  // ---- P2: working location (whole-browser switch) ----
+  locationTitle: 'Working location',
+  switchHint: 'Switching reloads the page and disconnects the current connection; unsent drafts are lost.',
+  thisComputer: 'This computer',
+  remoteHint: 'Remote',
+  currentVia: 'Current: {name} (you are accessing it through the relay)',
+  originBadge: 'You are accessing {name} (via the dsh-relay relay)',
+  localDirect: 'Direct connection (not through the relay)',
+  offlineBadge: 'Offline',
 };
 
 // ---------- 样式（原创布局：状态横幅 + 接入方式卡片 + 引导式配置 + 折叠次级区） ----------
@@ -234,6 +252,287 @@ const S = {
 };
 const STATE_COLORS = { ready: '#16a34a', connecting: '#d97706', reconnecting: '#d97706', error: '#dc2626', 'token-revoked': '#dc2626', idle: '#6b7280' };
 const TUNNEL_STATE_COLORS = { running: '#16a34a', starting: '#d97706', backoff: '#d97706', error: '#dc2626', idle: '#6b7280' };
+
+// ==================== P2：工作位置（切换整机） ====================
+//
+// 【诚实降级】DSH 一个页面只有一条 connection/ctx.remote 载体，会话日志与 Session
+// 对象都在创建它的 Host 进程里，没有 Session 迁移 API —— 做不到 Codex 的「单会话
+// 落到目标机器」。我们能做的只有**浏览器级改道**：把整个浏览器切到另一台机器
+// （服务端 303 + dsh_relay_route cookie + 杀在途连接 + 整页重载）。所以文案一律
+// 说「切换整个浏览器 / 重新载入页面」，绝不说「会话将在该机器创建」。
+
+/** 显示器图标（内联 SVG，零新 externals）。 */
+function MonitorIcon({ size = 14 }) {
+  return h('svg', {
+    width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+    stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
+    'aria-hidden': 'true', focusable: 'false',
+  },
+    h('rect', { x: 2.5, y: 4, width: 19, height: 12.5, rx: 2 }),
+    h('path', { d: 'M8 20.5h8' }),
+    h('path', { d: 'M12 16.5v4' }));
+}
+
+// ---------- 模块级小 store：协调 chip / 菜单面板 / 页面级指示 ----------
+//
+// 三个注册项分属不同 slot 树（hero.options / shell.overlay / header.leading），
+// 没有共同的 React 上下文；用一个模块级 store + useSyncExternalStore 让它们共享
+// 同一份状态（当前机器、机器清单、菜单开关）。
+const locationStore = {
+  status: null,
+  menuOpen: false,
+  anchor: null,
+  signature: '',
+  version: 0,
+  listeners: new Set(),
+  snapshot: { entries: null, menuOpen: false, anchor: null, version: 0 },
+};
+
+/** 重新计算 store 快照并通知订阅者（版本号保证 getSnapshot 引用稳定变化）。 */
+function publishLocation() {
+  locationStore.version += 1;
+  locationStore.snapshot = {
+    entries: locationStore.status ? relayLocationEntries(locationStore.status) : null,
+    menuOpen: locationStore.menuOpen,
+    anchor: locationStore.anchor,
+    version: locationStore.version,
+  };
+  for (const fn of [...locationStore.listeners]) {
+    try { fn(); } catch { /* 忽略 */ }
+  }
+}
+
+/**
+ * 写入最新状态（来自 relay.status 轮询）。
+ *
+ * 只有「机器清单真的变了」才发布快照 —— 3s 轮询每轮都产出新的 status 对象，
+ * 不做内容比对的话 chip / 面板 / 指示每 3 秒重渲染一次。
+ * @param {object|null} status redactStatus 后的状态
+ */
+function setLocationStatus(status) {
+  locationStore.status = status ?? null;
+  const entries = locationStore.status ? relayLocationEntries(locationStore.status) : null;
+  const signature = entries
+    ? JSON.stringify([entries.self, entries.current.name, entries.remotes.map((r) => [r.id, r.name, r.os, r.online])])
+    : '';
+  if (signature === locationStore.signature) return;
+  locationStore.signature = signature;
+  publishLocation();
+}
+
+/** 打开 / 关闭菜单面板（带锚点位置，菜单贴 chip 显示）。 */
+function setLocationMenu(open, anchor) {
+  if (locationStore.menuOpen === open) return;
+  locationStore.menuOpen = open;
+  locationStore.anchor = anchor ?? null;
+  publishLocation();
+}
+
+/** 订阅 store（useSyncExternalStore 的 subscribe 侧）。 */
+function subscribeLocation(fn) {
+  locationStore.listeners.add(fn);
+  return () => { locationStore.listeners.delete(fn); };
+}
+
+/** 读取 store 快照（useSyncExternalStore 的 getSnapshot 侧）。 */
+function getLocationSnapshot() {
+  return locationStore.snapshot;
+}
+
+/** 订阅并读取当前的工作位置条目表。 */
+function useLocationEntries() {
+  return useSyncExternalStore(subscribeLocation, getLocationSnapshot).entries;
+}
+
+/** 订阅并读取菜单开关态。 */
+function useLocationMenuOpen() {
+  return useSyncExternalStore(subscribeLocation, getLocationSnapshot).menuOpen;
+}
+
+/**
+ * composer 里有没有未发送的草稿。
+ *
+ * composer 是 Lexical 的 contenteditable，带 `data-composer-input` 属性；草稿是
+ * 它的文本内容。判空只读 DOM，不碰宿主状态。
+ * @returns {boolean} 是否有未发送文本
+ */
+function composerHasDraft() {
+  if (typeof document === 'undefined') return false;
+  const el = document.querySelector('[data-composer-input]');
+  if (!el) return false;
+  const text = (el.textContent ?? '').replace(/[\u200B\uFEFF]/g, '').trim();
+  return text.length > 0;
+}
+
+/**
+ * 切换到另一台机器：整页改道。
+ *
+ * 走服务端既有的入口页协议（GET /_/?pick=<id>）：门户密码启用时先落到密码页，
+ * 通过后 303 + dsh_relay_route cookie + 杀在途连接 + 整页重载。
+ * @param {string} id 目标机器的客户端 id
+ * @param {(key: string, params?: object) => string} t 文案函数
+ */
+function switchMachine(id, t) {
+  if (!id) return;
+  if (composerHasDraft()) {
+    const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+      ? window.confirm(t('switchHint'))
+      : false;
+    if (!ok) return;
+  }
+  if (typeof window === 'undefined') return;
+  window.location.assign(`/_/?pick=${encodeURIComponent(id)}`);
+}
+
+/** chip / 指示条 / 菜单面板共用的样式。 */
+const LOC = {
+  chip: {
+    display: 'inline-flex', alignItems: 'center', gap: 6, height: 28, padding: '0 10px',
+    borderRadius: 8, fontSize: 12, fontFamily: 'inherit', cursor: 'pointer',
+    border: '1px solid var(--dsw-alias-border-l2,#d1d5db)',
+    background: 'var(--dsw-alias-bg-layer-1,#fff)', color: 'inherit',
+  },
+  badge: {
+    display: 'inline-flex', alignItems: 'center', gap: 6, height: 24, padding: '0 8px',
+    borderRadius: 6, fontSize: 11, whiteSpace: 'nowrap',
+    border: '1px solid var(--dsw-alias-border-l2,#e5e7eb)',
+    background: 'var(--dsw-alias-bg-layer-1,#fff)',
+    color: 'var(--dsw-alias-label-secondary,#6b7280)',
+ },
+  panel: {
+    position: 'fixed', zIndex: 10050, minWidth: 280, maxWidth: 360,
+    background: 'var(--dsw-alias-bg-layer-1,#fff)',
+    border: '1px solid var(--dsw-alias-border-l2,#e5e7eb)',
+    borderRadius: 12, padding: 10,
+    boxShadow: '0 12px 32px rgba(0,0,0,.18)', fontSize: 13,
+  },
+  row: {
+    display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
+    padding: '7px 8px', borderRadius: 8, fontSize: 13, fontFamily: 'inherit',
+    background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer',
+  },
+  rowDisabled: { opacity: 0.45, cursor: 'default' },
+  hint: { fontSize: 11, lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary,#8b93a1)' },
+};
+
+/**
+ * 工作位置选择器的 chip（注册在 `conversation.hero.options`）。
+ *
+ * chip 显示当前这台机器的展示名；点击展开「工作位置」菜单（在
+ * `shell.overlay` 里 portal 出来，规避 hero 行的裁剪）。
+ * @param {{t: (key: string, vars?: object) => string}} props 文案函数
+ * @returns {ReactNode} chip
+ */
+function RelayLocationChip({ t }) {
+  const entries = useLocationEntries();
+  const menuOpen = useLocationMenuOpen();
+  // 老 host / 未启用 relay：没有 peers 清单 → 不显示这个控件
+  if (!entries || !entries.hasRelay) return null;
+  const name = entries.current.name || entries.self || '';
+  return h('span', { style: { display: 'inline-flex', alignItems: 'center' }, 'data-dsh-relay-location': '' },
+    h('button', {
+      type: 'button', style: LOC.chip, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen,
+      'data-open': menuOpen ? '' : undefined,
+      title: t('currentVia', { name }),
+      onClick: (e) => {
+        const next = !menuOpen;
+        setLocationMenu(next, next ? (e.currentTarget ?? null) : null);
+      },
+    },
+      h(MonitorIcon, { size: 14 }),
+      h('span', { style: { fontWeight: 600 } }, name)));
+}
+
+/**
+ * 「工作位置」菜单面板（注册在 `shell.overlay`，portal 到 document.body）。
+ *
+ * 三段式：当前机器 → 此计算机 → 分隔线 + 每台其他机器 → 底部切换提示。
+ * @param {{t: (key: string, vars?: object) => string, useDocumentPortal?: () => any}} props 文案与 portal
+ * @returns {ReactNode} 面板
+ */
+function RelayLocationPanel({ t, useDocumentPortal }) {
+  const entries = useLocationEntries();
+  const menuOpen = useLocationMenuOpen();
+  // Hook 必须无条件调用（早退只能发生在它们之后）
+  const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : null;
+  // 点面板外 / chip 外关闭
+  useEffect(() => {
+    if (!menuOpen || typeof document === 'undefined') return undefined;
+    const onDown = (e) => {
+      const target = e.target;
+      if (target && typeof target.closest === 'function'
+        && (target.closest('[data-dsh-relay-location-panel]') || target.closest('[data-dsh-relay-location]'))) return;
+      setLocationMenu(false);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    return () => document.removeEventListener('mousedown', onDown, true);
+  }, [menuOpen]);
+  if (!menuOpen || !entries) return null;
+  const anchor = locationStore.anchor;
+  // 贴 chip 定位（chip 不在视口内时退回右上角）
+  let panelStyle = LOC.panel;
+  if (anchor && typeof anchor.getBoundingClientRect === 'function') {
+    const r = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.left, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 300));
+    const top = Math.max(8, r.bottom + 6);
+    panelStyle = { ...LOC.panel, left: `${left}px`, top: `${top}px` };
+  } else {
+    panelStyle = { ...LOC.panel, right: 16, top: 56 };
+  }
+  const body = h('div', {
+    role: 'menu', style: panelStyle, 'data-dsh-relay-location-panel': '',
+    onClick: (e) => e.stopPropagation(),
+  },
+    // 第一段：当前机器
+    h('div', { style: { ...LOC.hint, padding: '2px 8px 8px' } },
+      t('currentVia', { name: entries.current.name || entries.self || '' })),
+    // 第二段：此计算机（当前 relay 客户端自己）→ 高亮、无操作
+    h('button', {
+      type: 'button', role: 'menuitem', disabled: true, style: LOC.row,
+      'data-current': '', 'data-dsh-relay-location-row': 'this-computer',
+    },
+      h(MonitorIcon, { size: 14 }),
+      h('span', { style: { flex: 1, fontWeight: 600 } }, t('thisComputer')),
+      h('span', { style: LOC.hint }, '●')),
+    // 第三段：其他机器
+    entries.remotes.length
+      ? h('div', { style: { height: 1, background: 'var(--dsw-alias-border-l2,#e5e7eb)', margin: '6px 0' } })
+      : null,
+    entries.remotes.map((peer) => h('button', {
+      type: 'button', role: 'menuitem', disabled: !peer.selectable,
+      style: { ...LOC.row, ...(peer.selectable ? {} : LOC.rowDisabled) },
+      'data-dsh-relay-location-row': peer.id,
+      'data-online': peer.online ? 'true' : 'false',
+      title: peer.os || undefined,
+      onClick: () => { if (!peer.selectable) return; setLocationMenu(false); switchMachine(peer.id, t); },
+    },
+      h(MonitorIcon, { size: 14 }),
+      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        `${t('remoteHint')} ${peer.name || peer.id}`),
+      peer.os ? h('span', { style: LOC.hint }, peer.os) : null,
+      peer.online ? null : h('span', { style: LOC.hint }, t('offlineBadge')))),
+    // 底部：切换提示（诚实说明这是整机改道）
+    h('div', { style: { ...LOC.hint, padding: '8px 8px 2px', borderTop: '1px solid var(--dsw-alias-border-l2,#e5e7eb)', marginTop: 6 } },
+      t('switchHint')));
+  if (Portal) return h(Portal, null, body);
+  return body;
+}
+
+/**
+ * 页面级「你正在访问哪台机器」指示（注册在 `conversation.header.leading`）。
+ *
+ * 未通过中继（status.self 为空）→ 不显示。
+ * @param {{t: (key: string, vars?: object) => string}} props 文案函数
+ * @returns {ReactNode} 指示
+ */
+function RelayOriginBadge({ t }) {
+  const entries = useLocationEntries();
+  if (!entries || !entries.hasRelay) return null;
+  const name = entries.current.name || entries.self || '';
+  return h('span', { style: LOC.badge, title: t('originBadge', { name }), 'data-dsh-relay-origin': '' },
+    h(MonitorIcon, { size: 12 }),
+    h('span', null, t('originBadge', { name })));
+}
 
 function Switch(on, onClick) {
   return h('button', { role: 'switch', 'aria-checked': !!on, onClick, style: { flexShrink: 0, width: 38, height: 20, borderRadius: 10, border: 'none', padding: 0, position: 'relative', cursor: 'pointer', font: 'inherit', background: on ? 'var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary,#4f6ef7))' : 'var(--dsw-alias-border-l2,#d1d5db)' } },
@@ -661,7 +960,8 @@ export function apply(ctx) {
   let t = (key) => zh[key] ?? key;
   try {
     if (typeof ctx.locale?.register === 'function' && typeof ctx.locale?.bind === 'function') {
-      ctx.locale.register('dsh-relay', { zh, en });
+      // 只注册一次：LocaleRuntime.register 对同 namespace 的同 locale 二次注册会抛
+      // （被下面的 catch 吞掉 → t 永远退回中文兜底，新 slot 的 en 文案出不来）。
       ctx.effect(() => ctx.locale.register('dsh-relay', { zh, en }), 'dsh-relay: locale dictionaries');
       const bound = ctx.locale.bind('dsh-relay');
       if (typeof bound === 'function') t = bound;
@@ -672,6 +972,72 @@ export function apply(ctx) {
       { name: 'settings.section', id: 'dsh-relay', order: 2, label: () => t('appTitle'), inject: () => ({ rpcCall, t }) },
       RelaySettingsTab,
     ));
+
+  // ---------- P2：工作位置（切换整机） ----------
+  //
+  // 数据来源：relay.status 的 3s 轮询（已带 peers/self）。老 host / 老服务端没有
+  // peers 帧 → self 为空 → 选择器与页面级指示都不显示，不报错。
+  const pollLocation = async () => {
+    try {
+      const r = await rpcCall(RELAY_ENDPOINTS.status, {});
+      if (r?.ok) setLocationStatus(redactStatus(r.value));
+    } catch { /* 忽略 */ }
+  };
+  ctx.effect(() => {
+    void pollLocation();
+    const timer = setInterval(pollLocation, 3000);
+    return () => clearInterval(timer);
+  }, 'dsh-relay: location polling');
+
+  // ① 工作位置选择器：新建会话行（hero）的紧凑选项。
+  //    slot: kind=list / scope=session —— 只在有会话时渲染（与官方 remote-exec-host 同款落点）。
+  try {
+    ctx.slots.inject('conversation.hero.options', () =>
+      ctx.slots.register(
+        { name: 'conversation.hero.options', id: 'dsh-relay.location', order: 100, label: () => t('locationTitle'), locale: 'dsh-relay' },
+        RelayLocationChip,
+      ));
+  } catch { /* 该 slot 未声明时静默跳过 */ }
+
+  // ② 「工作位置」菜单面板：frame 级浮层，portal 到 document.body（规避 hero 行裁剪）。
+  try {
+    ctx.slots.inject('shell.overlay', () =>
+      ctx.slots.register(
+        { name: 'shell.overlay', id: 'dsh-relay.location-panel', order: 100, locale: 'dsh-relay' },
+        RelayLocationPanel,
+      ));
+  } catch { /* 该 slot 未声明时静默跳过 */ }
+
+  // ③ 页面级「你正在访问哪台机器」指示：会话标题左侧。
+  //    slot: kind=single / scope=root —— single 先到先得，被占则退 session.header.actions。
+  //
+  //    注意：single slot 的「已被占用」是在 **inject 回调内部** register 时才抛的
+  //    （不在 apply() 时），所以不能在 apply() 外面 try/catch。用一个模块级
+  //    幂等守卫：谁先注册成功谁生效，另一个落点自动让位。
+  const originMount = { done: false };
+  const registerOrigin = (slotName, extra) => {
+    if (originMount.done) return undefined;
+    try {
+      const dispose = ctx.slots.register(
+        { name: slotName, id: 'dsh-relay.origin', locale: 'dsh-relay', ...extra },
+        RelayOriginBadge,
+      );
+      originMount.done = true;
+      return dispose;
+    } catch { return undefined; }
+  };
+  try {
+    ctx.slots.inject('conversation.header.leading', () => {
+      const dispose = registerOrigin('conversation.header.leading', {});
+      if (dispose) return dispose;
+      // leading 被别的 occupant 占了 → 退到 session.header.actions
+      return ctx.slots.inject('conversation.session.header.actions', () =>
+        registerOrigin('conversation.session.header.actions', { order: -10 }));
+    });
+    // leading 未被声明时的兜底（两条路径共用同一个幂等守卫，不会重复渲染）
+    ctx.slots.inject('conversation.session.header.actions', () =>
+      registerOrigin('conversation.session.header.actions', { order: -10 }));
+  } catch { /* 两个 slot 都不可用时静默跳过 */ }
 }
 
 export { name, inject };

@@ -114,6 +114,37 @@ function redactStatus(s) {
     self: typeof s?.self === "string" ? s.self : null
   };
 }
+function relayPeerDisplayName(peer) {
+  if (!peer || typeof peer !== "object") return "";
+  const name2 = typeof peer.name === "string" ? peer.name.trim() : "";
+  if (name2) return name2;
+  const hostname = typeof peer.hostname === "string" ? peer.hostname.trim() : "";
+  if (hostname) return hostname;
+  const id = typeof peer.id === "string" ? peer.id.trim() : "";
+  return id;
+}
+function relayLocationEntries(status) {
+  const self = typeof status?.self === "string" && status.self ? status.self : null;
+  const peers = Array.isArray(status?.peers) ? status.peers : [];
+  const currentPeer = self ? peers.find((p) => p?.id === self) ?? null : null;
+  const current = {
+    id: self,
+    name: relayPeerDisplayName(currentPeer) || (self ?? ""),
+    known: currentPeer !== null
+  };
+  const remotes = peers.filter((p) => p && p.id !== self).map((p) => {
+    const online = p.online === true;
+    return {
+      id: typeof p.id === "string" ? p.id : "",
+      name: relayPeerDisplayName(p),
+      os: typeof p.os === "string" ? p.os : "",
+      online,
+      // 离线机器置灰不可选（离线时改道过去只会拿到一个连不上的页面）
+      selectable: online
+    };
+  });
+  return { self, current, remotes, hasRelay: self !== null };
+}
 
 // client/settings.jsx
 var name = "dsh-relay";
@@ -216,7 +247,16 @@ var zh = {
   confirm: "\u786E\u8BA4",
   cancel: "\u53D6\u6D88",
   copy: "\u590D\u5236",
-  errPrefix: "\u51FA\u9519\u4E86\uFF1A"
+  errPrefix: "\u51FA\u9519\u4E86\uFF1A",
+  // ---- P2：工作位置（切换整机） ----
+  locationTitle: "\u5DE5\u4F5C\u4F4D\u7F6E",
+  switchHint: "\u5207\u6362\u4F1A\u91CD\u65B0\u8F7D\u5165\u9875\u9762\u5E76\u65AD\u5F00\u5F53\u524D\u8FDE\u63A5\uFF0C\u672A\u53D1\u9001\u7684\u8349\u7A3F\u4F1A\u4E22\u5931",
+  thisComputer: "\u6B64\u8BA1\u7B97\u673A",
+  remoteHint: "\u8FDC\u7A0B",
+  currentVia: "\u5F53\u524D\uFF1A{name}\uFF08\u4F60\u6B63\u5728\u901A\u8FC7\u4E2D\u7EE7\u8BBF\u95EE\u5B83\uFF09",
+  originBadge: "\u4F60\u6B63\u5728\u8BBF\u95EE {name}\uFF08\u7ECF dsh-relay \u4E2D\u7EE7\uFF09",
+  localDirect: "\u672C\u673A\u76F4\u8FDE\uFF08\u672A\u901A\u8FC7\u4E2D\u7EE7\uFF09",
+  offlineBadge: "\u79BB\u7EBF"
 };
 var en = {
   localeTag: "en",
@@ -316,7 +356,16 @@ var en = {
   confirm: "Confirm",
   cancel: "Cancel",
   copy: "Copy",
-  errPrefix: "Error: "
+  errPrefix: "Error: ",
+  // ---- P2: working location (whole-browser switch) ----
+  locationTitle: "Working location",
+  switchHint: "Switching reloads the page and disconnects the current connection; unsent drafts are lost.",
+  thisComputer: "This computer",
+  remoteHint: "Remote",
+  currentVia: "Current: {name} (you are accessing it through the relay)",
+  originBadge: "You are accessing {name} (via the dsh-relay relay)",
+  localDirect: "Direct connection (not through the relay)",
+  offlineBadge: "Offline"
 };
 var S = {
   wrap: { background: "var(--dsw-alias-bg-layer-1,#fff)", border: "1px solid var(--dsw-alias-border-l2,#e5e7eb)", borderRadius: 14, overflow: "hidden" },
@@ -342,6 +391,282 @@ var S = {
 };
 var STATE_COLORS = { ready: "#16a34a", connecting: "#d97706", reconnecting: "#d97706", error: "#dc2626", "token-revoked": "#dc2626", idle: "#6b7280" };
 var TUNNEL_STATE_COLORS = { running: "#16a34a", starting: "#d97706", backoff: "#d97706", error: "#dc2626", idle: "#6b7280" };
+function MonitorIcon({ size = 14 }) {
+  return (0, import_react.createElement)(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.8,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": "true",
+      focusable: "false"
+    },
+    (0, import_react.createElement)("rect", { x: 2.5, y: 4, width: 19, height: 12.5, rx: 2 }),
+    (0, import_react.createElement)("path", { d: "M8 20.5h8" }),
+    (0, import_react.createElement)("path", { d: "M12 16.5v4" })
+  );
+}
+var locationStore = {
+  status: null,
+  menuOpen: false,
+  anchor: null,
+  signature: "",
+  version: 0,
+  listeners: /* @__PURE__ */ new Set(),
+  snapshot: { entries: null, menuOpen: false, anchor: null, version: 0 }
+};
+function publishLocation() {
+  locationStore.version += 1;
+  locationStore.snapshot = {
+    entries: locationStore.status ? relayLocationEntries(locationStore.status) : null,
+    menuOpen: locationStore.menuOpen,
+    anchor: locationStore.anchor,
+    version: locationStore.version
+  };
+  for (const fn of [...locationStore.listeners]) {
+    try {
+      fn();
+    } catch {
+    }
+  }
+}
+function setLocationStatus(status) {
+  locationStore.status = status ?? null;
+  const entries = locationStore.status ? relayLocationEntries(locationStore.status) : null;
+  const signature = entries ? JSON.stringify([entries.self, entries.current.name, entries.remotes.map((r) => [r.id, r.name, r.os, r.online])]) : "";
+  if (signature === locationStore.signature) return;
+  locationStore.signature = signature;
+  publishLocation();
+}
+function setLocationMenu(open, anchor) {
+  if (locationStore.menuOpen === open) return;
+  locationStore.menuOpen = open;
+  locationStore.anchor = anchor ?? null;
+  publishLocation();
+}
+function subscribeLocation(fn) {
+  locationStore.listeners.add(fn);
+  return () => {
+    locationStore.listeners.delete(fn);
+  };
+}
+function getLocationSnapshot() {
+  return locationStore.snapshot;
+}
+function useLocationEntries() {
+  return (0, import_react.useSyncExternalStore)(subscribeLocation, getLocationSnapshot).entries;
+}
+function useLocationMenuOpen() {
+  return (0, import_react.useSyncExternalStore)(subscribeLocation, getLocationSnapshot).menuOpen;
+}
+function composerHasDraft() {
+  if (typeof document === "undefined") return false;
+  const el = document.querySelector("[data-composer-input]");
+  if (!el) return false;
+  const text = (el.textContent ?? "").replace(/[\u200B\uFEFF]/g, "").trim();
+  return text.length > 0;
+}
+function switchMachine(id, t) {
+  if (!id) return;
+  if (composerHasDraft()) {
+    const ok = typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(t("switchHint")) : false;
+    if (!ok) return;
+  }
+  if (typeof window === "undefined") return;
+  window.location.assign(`/_/?pick=${encodeURIComponent(id)}`);
+}
+var LOC = {
+  chip: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 6,
+    height: 28,
+    padding: "0 10px",
+    borderRadius: 8,
+    fontSize: 12,
+    fontFamily: "inherit",
+    cursor: "pointer",
+    border: "1px solid var(--dsw-alias-border-l2,#d1d5db)",
+    background: "var(--dsw-alias-bg-layer-1,#fff)",
+    color: "inherit"
+  },
+  badge: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 6,
+    height: 24,
+    padding: "0 8px",
+    borderRadius: 6,
+    fontSize: 11,
+    whiteSpace: "nowrap",
+    border: "1px solid var(--dsw-alias-border-l2,#e5e7eb)",
+    background: "var(--dsw-alias-bg-layer-1,#fff)",
+    color: "var(--dsw-alias-label-secondary,#6b7280)"
+  },
+  panel: {
+    position: "fixed",
+    zIndex: 10050,
+    minWidth: 280,
+    maxWidth: 360,
+    background: "var(--dsw-alias-bg-layer-1,#fff)",
+    border: "1px solid var(--dsw-alias-border-l2,#e5e7eb)",
+    borderRadius: 12,
+    padding: 10,
+    boxShadow: "0 12px 32px rgba(0,0,0,.18)",
+    fontSize: 13
+  },
+  row: {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    width: "100%",
+    textAlign: "left",
+    padding: "7px 8px",
+    borderRadius: 8,
+    fontSize: 13,
+    fontFamily: "inherit",
+    background: "transparent",
+    border: "none",
+    color: "inherit",
+    cursor: "pointer"
+  },
+  rowDisabled: { opacity: 0.45, cursor: "default" },
+  hint: { fontSize: 11, lineHeight: 1.5, color: "var(--dsw-alias-label-tertiary,#8b93a1)" }
+};
+function RelayLocationChip({ t }) {
+  const entries = useLocationEntries();
+  const menuOpen = useLocationMenuOpen();
+  if (!entries || !entries.hasRelay) return null;
+  const name2 = entries.current.name || entries.self || "";
+  return (0, import_react.createElement)(
+    "span",
+    { style: { display: "inline-flex", alignItems: "center" }, "data-dsh-relay-location": "" },
+    (0, import_react.createElement)(
+      "button",
+      {
+        type: "button",
+        style: LOC.chip,
+        "aria-haspopup": "menu",
+        "aria-expanded": menuOpen,
+        "data-open": menuOpen ? "" : void 0,
+        title: t("currentVia", { name: name2 }),
+        onClick: (e) => {
+          const next = !menuOpen;
+          setLocationMenu(next, next ? e.currentTarget ?? null : null);
+        }
+      },
+      (0, import_react.createElement)(MonitorIcon, { size: 14 }),
+      (0, import_react.createElement)("span", { style: { fontWeight: 600 } }, name2)
+    )
+  );
+}
+function RelayLocationPanel({ t, useDocumentPortal }) {
+  const entries = useLocationEntries();
+  const menuOpen = useLocationMenuOpen();
+  const Portal = typeof useDocumentPortal === "function" ? useDocumentPortal() : null;
+  (0, import_react.useEffect)(() => {
+    if (!menuOpen || typeof document === "undefined") return void 0;
+    const onDown = (e) => {
+      const target = e.target;
+      if (target && typeof target.closest === "function" && (target.closest("[data-dsh-relay-location-panel]") || target.closest("[data-dsh-relay-location]"))) return;
+      setLocationMenu(false);
+    };
+    document.addEventListener("mousedown", onDown, true);
+    return () => document.removeEventListener("mousedown", onDown, true);
+  }, [menuOpen]);
+  if (!menuOpen || !entries) return null;
+  const anchor = locationStore.anchor;
+  let panelStyle = LOC.panel;
+  if (anchor && typeof anchor.getBoundingClientRect === "function") {
+    const r = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.left, (typeof window !== "undefined" ? window.innerWidth : 1024) - 300));
+    const top = Math.max(8, r.bottom + 6);
+    panelStyle = { ...LOC.panel, left: `${left}px`, top: `${top}px` };
+  } else {
+    panelStyle = { ...LOC.panel, right: 16, top: 56 };
+  }
+  const body = (0, import_react.createElement)(
+    "div",
+    {
+      role: "menu",
+      style: panelStyle,
+      "data-dsh-relay-location-panel": "",
+      onClick: (e) => e.stopPropagation()
+    },
+    // 第一段：当前机器
+    (0, import_react.createElement)(
+      "div",
+      { style: { ...LOC.hint, padding: "2px 8px 8px" } },
+      t("currentVia", { name: entries.current.name || entries.self || "" })
+    ),
+    // 第二段：此计算机（当前 relay 客户端自己）→ 高亮、无操作
+    (0, import_react.createElement)(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        disabled: true,
+        style: LOC.row,
+        "data-current": "",
+        "data-dsh-relay-location-row": "this-computer"
+      },
+      (0, import_react.createElement)(MonitorIcon, { size: 14 }),
+      (0, import_react.createElement)("span", { style: { flex: 1, fontWeight: 600 } }, t("thisComputer")),
+      (0, import_react.createElement)("span", { style: LOC.hint }, "\u25CF")
+    ),
+    // 第三段：其他机器
+    entries.remotes.length ? (0, import_react.createElement)("div", { style: { height: 1, background: "var(--dsw-alias-border-l2,#e5e7eb)", margin: "6px 0" } }) : null,
+    entries.remotes.map((peer) => (0, import_react.createElement)(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        disabled: !peer.selectable,
+        style: { ...LOC.row, ...peer.selectable ? {} : LOC.rowDisabled },
+        "data-dsh-relay-location-row": peer.id,
+        "data-online": peer.online ? "true" : "false",
+        title: peer.os || void 0,
+        onClick: () => {
+          if (!peer.selectable) return;
+          setLocationMenu(false);
+          switchMachine(peer.id, t);
+        }
+      },
+      (0, import_react.createElement)(MonitorIcon, { size: 14 }),
+      (0, import_react.createElement)(
+        "span",
+        { style: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+        `${t("remoteHint")} ${peer.name || peer.id}`
+      ),
+      peer.os ? (0, import_react.createElement)("span", { style: LOC.hint }, peer.os) : null,
+      peer.online ? null : (0, import_react.createElement)("span", { style: LOC.hint }, t("offlineBadge"))
+    )),
+    // 底部：切换提示（诚实说明这是整机改道）
+    (0, import_react.createElement)(
+      "div",
+      { style: { ...LOC.hint, padding: "8px 8px 2px", borderTop: "1px solid var(--dsw-alias-border-l2,#e5e7eb)", marginTop: 6 } },
+      t("switchHint")
+    )
+  );
+  if (Portal) return (0, import_react.createElement)(Portal, null, body);
+  return body;
+}
+function RelayOriginBadge({ t }) {
+  const entries = useLocationEntries();
+  if (!entries || !entries.hasRelay) return null;
+  const name2 = entries.current.name || entries.self || "";
+  return (0, import_react.createElement)(
+    "span",
+    { style: LOC.badge, title: t("originBadge", { name: name2 }), "data-dsh-relay-origin": "" },
+    (0, import_react.createElement)(MonitorIcon, { size: 12 }),
+    (0, import_react.createElement)("span", null, t("originBadge", { name: name2 }))
+  );
+}
 function Switch(on, onClick) {
   return (0, import_react.createElement)(
     "button",
@@ -1012,7 +1337,6 @@ function apply(ctx) {
   let t = (key) => zh[key] ?? key;
   try {
     if (typeof ctx.locale?.register === "function" && typeof ctx.locale?.bind === "function") {
-      ctx.locale.register("dsh-relay", { zh, en });
       ctx.effect(() => ctx.locale.register("dsh-relay", { zh, en }), "dsh-relay: locale dictionaries");
       const bound = ctx.locale.bind("dsh-relay");
       if (typeof bound === "function") t = bound;
@@ -1023,6 +1347,55 @@ function apply(ctx) {
     { name: "settings.section", id: "dsh-relay", order: 2, label: () => t("appTitle"), inject: () => ({ rpcCall, t }) },
     RelaySettingsTab
   ));
+  const pollLocation = async () => {
+    try {
+      const r = await rpcCall(RELAY_ENDPOINTS.status, {});
+      if (r?.ok) setLocationStatus(redactStatus(r.value));
+    } catch {
+    }
+  };
+  ctx.effect(() => {
+    void pollLocation();
+    const timer = setInterval(pollLocation, 3e3);
+    return () => clearInterval(timer);
+  }, "dsh-relay: location polling");
+  try {
+    ctx.slots.inject("conversation.hero.options", () => ctx.slots.register(
+      { name: "conversation.hero.options", id: "dsh-relay.location", order: 100, label: () => t("locationTitle"), locale: "dsh-relay" },
+      RelayLocationChip
+    ));
+  } catch {
+  }
+  try {
+    ctx.slots.inject("shell.overlay", () => ctx.slots.register(
+      { name: "shell.overlay", id: "dsh-relay.location-panel", order: 100, locale: "dsh-relay" },
+      RelayLocationPanel
+    ));
+  } catch {
+  }
+  const originMount = { done: false };
+  const registerOrigin = (slotName, extra) => {
+    if (originMount.done) return void 0;
+    try {
+      const dispose = ctx.slots.register(
+        { name: slotName, id: "dsh-relay.origin", locale: "dsh-relay", ...extra },
+        RelayOriginBadge
+      );
+      originMount.done = true;
+      return dispose;
+    } catch {
+      return void 0;
+    }
+  };
+  try {
+    ctx.slots.inject("conversation.header.leading", () => {
+      const dispose = registerOrigin("conversation.header.leading", {});
+      if (dispose) return dispose;
+      return ctx.slots.inject("conversation.session.header.actions", () => registerOrigin("conversation.session.header.actions", { order: -10 }));
+    });
+    ctx.slots.inject("conversation.session.header.actions", () => registerOrigin("conversation.session.header.actions", { order: -10 }));
+  } catch {
+  }
 }
 
     return module.exports;

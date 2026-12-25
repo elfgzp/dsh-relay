@@ -21,7 +21,7 @@ process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-relay-peers-'));
 const { createRelayServer } = await import('../../server/src/server.mjs');
 const { createRelayService } = await import('../src/service.mjs');
 const { apply } = await import('../src/index.js');
-const { RELAY_ENDPOINTS, redactStatus } = await import('../client/api.js');
+const { RELAY_ENDPOINTS, redactStatus, relayLocationEntries, relayPeerDisplayName } = await import('../client/api.js');
 
 const TOKEN_A = 'peer-token-a-0123456789abcd';
 const TOKEN_B = 'peer-token-b-0123456789abcd';
@@ -312,5 +312,72 @@ describe('客户端 redactStatus 兜底', () => {
     assert.equal(r.self, 'alpha');
     assert.equal(r.peers.length, 1);
     assert.deepEqual(Object.keys(r.peers[0]).sort(), ['hostname', 'id', 'name', 'online', 'os']);
+  });
+});
+
+// ---- P2：工作位置选择器的纯逻辑（展示名回退 / online 过滤 / 隐藏条件） ----
+//
+// 这些函数住在 client/api.js（纯逻辑、无 DOM、无 React），所以能直接断言。
+describe('客户端 工作位置条目（relayLocationEntries）', () => {
+  test('展示名回退：name → hostname → id', () => {
+    assert.equal(relayPeerDisplayName({ id: 'a', name: '我的台式机', hostname: 'pc' }), '我的台式机');
+    assert.equal(relayPeerDisplayName({ id: 'a', name: '', hostname: 'pc' }), 'pc');
+    assert.equal(relayPeerDisplayName({ id: 'a', name: '', hostname: '' }), 'a');
+    assert.equal(relayPeerDisplayName({ id: 'a', name: '   ', hostname: '' }), 'a', '纯空白名按没有处理');
+    assert.equal(relayPeerDisplayName(null), '');
+  });
+
+  test('self 为 null（未启用 relay / 老 host）→ hasRelay=false（指示与选择器都不显示）', () => {
+    const e = relayLocationEntries(redactStatus({ proxyRunning: true }));
+    assert.equal(e.hasRelay, false);
+    assert.equal(e.self, null);
+    assert.deepEqual(e.remotes, []);
+  });
+
+  test('self 有值 → 当前机器在清单里，其他机器进 remotes', () => {
+    const e = relayLocationEntries(redactStatus({
+      self: 'alpha',
+      peers: [
+        { id: 'alpha', name: '我的台式机', hostname: 'pc', os: 'darwin arm64', online: true },
+        { id: 'beta', name: '笔记本', hostname: 'lap', os: 'linux', online: true },
+      ],
+    }));
+    assert.equal(e.hasRelay, true);
+    assert.equal(e.current.name, '我的台式机');
+    assert.equal(e.current.id, 'alpha');
+    assert.equal(e.remotes.length, 1);
+    assert.equal(e.remotes[0].id, 'beta');
+    assert.equal(e.remotes[0].name, '笔记本');
+    assert.equal(e.remotes[0].os, 'linux');
+  });
+
+  test('online:false 的机器 selectable=false（离线置灰不可选）', () => {
+    const e = relayLocationEntries(redactStatus({
+      self: 'alpha',
+      peers: [
+        { id: 'alpha', name: '台式机', hostname: '', os: '', online: true },
+        { id: 'beta', name: '离线机', hostname: '', os: '', online: false },
+        { id: 'gamma', name: '在线机', hostname: '', os: '', online: true },
+      ],
+    }));
+    const byId = Object.fromEntries(e.remotes.map((r) => [r.id, r]));
+    assert.equal(byId.beta.online, false);
+    assert.equal(byId.beta.selectable, false, '离线机器不可选');
+    assert.equal(byId.gamma.selectable, true);
+  });
+
+  test('当前机器不在 peers 清单里 → current.name 回退到 self id', () => {
+    const e = relayLocationEntries(redactStatus({ self: 'gamma', peers: [] }));
+    assert.equal(e.hasRelay, true);
+    assert.equal(e.current.known, false);
+    assert.equal(e.current.name, 'gamma');
+  });
+
+  test('当前机器自身不出现在 remotes 里（不列自己）', () => {
+    const e = relayLocationEntries(redactStatus({
+      self: 'alpha',
+      peers: [{ id: 'alpha', name: 'A', hostname: '', os: '', online: true }],
+    }));
+    assert.equal(e.remotes.length, 0);
   });
 });

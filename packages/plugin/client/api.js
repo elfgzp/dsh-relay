@@ -85,3 +85,57 @@ export function redactStatus(s) {
     self: typeof s?.self === 'string' ? s.self : null,
   };
 }
+
+/**
+ * 一台机器的展示名：管理员显示名 > 客户端上报的 hostname > 客户端 id。
+ * 三者都空 → 空串（调用方决定兜底文案）。
+ * @param {object|null|undefined} peer peers 帧里的一台机器
+ * @returns {string} 展示名
+ */
+export function relayPeerDisplayName(peer) {
+  if (!peer || typeof peer !== 'object') return '';
+  const name = typeof peer.name === 'string' ? peer.name.trim() : '';
+  if (name) return name;
+  const hostname = typeof peer.hostname === 'string' ? peer.hostname.trim() : '';
+  if (hostname) return hostname;
+  const id = typeof peer.id === 'string' ? peer.id.trim() : '';
+  return id;
+}
+
+/**
+ * 把 status 里的 peers/self 摊平成「工作位置」选择器要的条目表。
+ *
+ * 形态说明：status.self 是**当前这台**（浏览器正通过中继访问的）机器在服务端
+ * 注册的客户端 id；peers 是同一台服务端上的全部机器。切换 = 浏览器级改道到
+ * 另一台机器（服务端 303 + dsh_relay_route cookie + 整页重载），不是把会话
+ * 迁到那台机器上。
+ *
+ * 老 host / 老服务端没有 peers 帧 → self 为空 → hasRelay=false，选择器只显示
+ * 「此计算机」且不报错。
+ * @param {object|null|undefined} status redactStatus 后的状态
+ * @returns {{self: string|null, current: {id: string|null, name: string, known: boolean}, remotes: Array<{id: string, name: string, os: string, online: boolean, selectable: boolean}>, hasRelay: boolean}}
+ */
+export function relayLocationEntries(status) {
+  const self = typeof status?.self === 'string' && status.self ? status.self : null;
+  const peers = Array.isArray(status?.peers) ? status.peers : [];
+  const currentPeer = self ? peers.find((p) => p?.id === self) ?? null : null;
+  const current = {
+    id: self,
+    name: relayPeerDisplayName(currentPeer) || (self ?? ''),
+    known: currentPeer !== null,
+  };
+  const remotes = peers
+    .filter((p) => p && p.id !== self)
+    .map((p) => {
+      const online = p.online === true;
+      return {
+        id: typeof p.id === 'string' ? p.id : '',
+        name: relayPeerDisplayName(p),
+        os: typeof p.os === 'string' ? p.os : '',
+        online,
+        // 离线机器置灰不可选（离线时改道过去只会拿到一个连不上的页面）
+        selectable: online,
+      };
+    });
+  return { self, current, remotes, hasRelay: self !== null };
+}
