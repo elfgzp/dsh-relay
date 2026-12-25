@@ -233,7 +233,7 @@ export async function validateFrp({ bin, config, localPort, dir, adminPort, spaw
     await new Promise((r) => setTimeout(r, 600));
   }
   return {
-    ok: true,
+    ok: false,
     detail: 'token 有效，已登录 frps；但代理未在预期时间内就绪（remotePort 可能被占用）',
     url: '',
     logs: [],

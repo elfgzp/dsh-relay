@@ -9700,7 +9700,7 @@ async function validateFrp({ bin, config, localPort, dir, adminPort, spawnImpl =
     await new Promise((r) => setTimeout(r, 600));
   }
   return {
-    ok: true,
+    ok: false,
     detail: "token \u6709\u6548\uFF0C\u5DF2\u767B\u5F55 frps\uFF1B\u4F46\u4EE3\u7406\u672A\u5728\u9884\u671F\u65F6\u95F4\u5185\u5C31\u7EEA\uFF08remotePort \u53EF\u80FD\u88AB\u5360\u7528\uFF09",
     url: "",
     logs: []
