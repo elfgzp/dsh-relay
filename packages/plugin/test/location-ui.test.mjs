@@ -227,4 +227,14 @@ describe('P2 客户端半：构建产物 + slot 注册', () => {
     assert.ok(chipText.includes('我的台式机'), `chip 应显示当前机器名：${chipText}`);
     assert.ok(badgeText.includes('你正在访问 我的台式机'), `指示应说明正在访问哪台：${badgeText}`);
   });
+
+  test('菜单面板：relay 未启用时不渲染（不会变成点不动的孤儿面板）', async () => {
+    const { ctx, registrations } = makeCtx({ status: {}, peers: [], self: null });
+    bundle.apply(ctx);
+    await new Promise((r) => setTimeout(r, 50));
+    const panel = registrations.find((r) => r.name === 'shell.overlay');
+    assert.ok(panel, '应注册 shell.overlay');
+    // 未启用 relay → entries.hasRelay=false → 面板早退返回 null
+    assert.equal(renderComponent(panel.component), null, 'relay 未启用时面板不应渲染');
+  });
 });

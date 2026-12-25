@@ -455,6 +455,10 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
   const menuOpen = useLocationMenuOpen();
   // Hook 必须无条件调用（早退只能发生在它们之后）
   const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : null;
+  // relay 被停用（self 变空）时把菜单收掉：否则面板会变成一个点不动的孤儿
+  useEffect(() => {
+    if (menuOpen && (!entries || !entries.hasRelay)) setLocationMenu(false);
+  }, [menuOpen, entries]);
   // 点面板外 / chip 外关闭
   useEffect(() => {
     if (!menuOpen || typeof document === 'undefined') return undefined;
@@ -467,7 +471,7 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
     document.addEventListener('mousedown', onDown, true);
     return () => document.removeEventListener('mousedown', onDown, true);
   }, [menuOpen]);
-  if (!menuOpen || !entries) return null;
+  if (!menuOpen || !entries || !entries.hasRelay) return null;
   const anchor = locationStore.anchor;
   // 贴 chip 定位（chip 不在视口内时退回右上角）
   let panelStyle = LOC.panel;

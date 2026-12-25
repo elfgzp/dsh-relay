@@ -570,6 +570,9 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
   const menuOpen = useLocationMenuOpen();
   const Portal = typeof useDocumentPortal === "function" ? useDocumentPortal() : null;
   (0, import_react.useEffect)(() => {
+    if (menuOpen && (!entries || !entries.hasRelay)) setLocationMenu(false);
+  }, [menuOpen, entries]);
+  (0, import_react.useEffect)(() => {
     if (!menuOpen || typeof document === "undefined") return void 0;
     const onDown = (e) => {
       const target = e.target;
@@ -579,7 +582,7 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
     document.addEventListener("mousedown", onDown, true);
     return () => document.removeEventListener("mousedown", onDown, true);
   }, [menuOpen]);
-  if (!menuOpen || !entries) return null;
+  if (!menuOpen || !entries || !entries.hasRelay) return null;
   const anchor = locationStore.anchor;
   let panelStyle = LOC.panel;
   if (anchor && typeof anchor.getBoundingClientRect === "function") {
