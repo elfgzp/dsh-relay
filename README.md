@@ -1,6 +1,6 @@
 # dsh-relay
 
-[![CI](https://github.com/xiaohanqing/dsh-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaohanqing/dsh-relay/actions/workflows/ci.yml)
+[![CI](https://github.com/elfgzp/dsh-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/elfgzp/dsh-relay/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
@@ -60,7 +60,7 @@ Requirements: a running DSH web instance, and Node.js ≥ 22 with pnpm for devel
 **1. Install the plugin** (on the computer running DSH) — one command, straight from GitHub:
 
 ```bash
-dsh plugin --profile web add 'github:xiaohanqing/dsh-relay#path:packages/plugin'
+dsh plugin --profile web add 'github:elfgzp/dsh-relay#path:packages/plugin'
 # restart dsh web, then open Settings → DSH Relay
 ```
 

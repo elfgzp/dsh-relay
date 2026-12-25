@@ -2,7 +2,7 @@
 
 ## 报告漏洞
 
-**不要**用公开 Issue 报告安全漏洞。请使用 GitHub 的 [Private vulnerability reporting](https://github.com/xiaohanqing/dsh-relay/security/advisories/new)，或通过仓库主页联系方式私下报告。收到后 72 小时内回应。
+**不要**用公开 Issue 报告安全漏洞。请使用 GitHub 的 [Private vulnerability reporting](https://github.com/elfgzp/dsh-relay/security/advisories/new)，或通过仓库主页联系方式私下报告。收到后 72 小时内回应。
 
 ## 设计上的安全边界
 

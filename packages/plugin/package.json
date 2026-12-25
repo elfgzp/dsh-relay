@@ -50,13 +50,13 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xiaohanqing/dsh-relay.git",
+    "url": "git+https://github.com/elfgzp/dsh-relay.git",
     "directory": "packages/plugin"
   },
   "bugs": {
-    "url": "https://github.com/xiaohanqing/dsh-relay/issues"
+    "url": "https://github.com/elfgzp/dsh-relay/issues"
   },
-  "homepage": "https://github.com/xiaohanqing/dsh-relay#readme",
+  "homepage": "https://github.com/elfgzp/dsh-relay#readme",
   "version": "0.7.0",
   "dsh": {
     "bundle": {

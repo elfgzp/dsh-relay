@@ -8,7 +8,7 @@
 - pnpm（或 npm）
 
 ```bash
-git clone https://github.com/xiaohanqing/dsh-relay.git
+git clone https://github.com/elfgzp/dsh-relay.git
 cd dsh-relay
 npm install --workspaces          # 或分别进入两个包 npm install
 npm run build:client -w packages/plugin

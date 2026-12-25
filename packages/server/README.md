@@ -1,6 +1,6 @@
 # dsh-relay-server
 
-[dsh-relay](https://github.com/xiaohanqing/dsh-relay) 的自建中继服务端：单端口 TLS 中继，
+[dsh-relay](https://github.com/elfgzp/dsh-relay) 的自建中继服务端：单端口 TLS 中继，
 把家里电脑上的 DSH 安全地暴露给手机，中间人是你自己。功能对比与两种接入方式见
 [主 README](../../README.md)；不需要多机管理、只想复用已有 frp 等隧道的话，
 无需部署本服务端，见[外接隧道指南](../../docs/tunnel.md)。

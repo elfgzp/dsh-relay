@@ -1,6 +1,6 @@
 # dsh-relay
 
-[![CI](https://github.com/xiaohanqing/dsh-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaohanqing/dsh-relay/actions/workflows/ci.yml)
+[![CI](https://github.com/elfgzp/dsh-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/elfgzp/dsh-relay/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | 简体中文
@@ -54,7 +54,7 @@
 **1. 安装插件**（在跑 DSH 的电脑上）——一条命令，直接从 GitHub 装：
 
 ```bash
-dsh plugin --profile web add 'github:xiaohanqing/dsh-relay#path:packages/plugin'
+dsh plugin --profile web add 'github:elfgzp/dsh-relay#path:packages/plugin'
 # 重启 dsh web，设置页出现「DSH Relay」
 ```
 

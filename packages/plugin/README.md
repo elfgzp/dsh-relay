@@ -1,11 +1,11 @@
 # dsh-relay（DSH 插件包）
 
-[dsh-relay](https://github.com/xiaohanqing/dsh-relay) 的 DSH 端插件：局域网扫码直连、
+[dsh-relay](https://github.com/elfgzp/dsh-relay) 的 DSH 端插件：局域网扫码直连、
 frp 隧道（启动前真实验证）或自建中继服务端，断线自动恢复。
 功能总览与快速上手见[主 README](../../README.md)。
 
 ```bash
-dsh plugin --profile web add 'github:xiaohanqing/dsh-relay#path:packages/plugin'
+dsh plugin --profile web add 'github:elfgzp/dsh-relay#path:packages/plugin'
 # 重启 dsh web，设置页出现「DSH Relay」
 ```
 
