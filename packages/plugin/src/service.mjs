@@ -67,7 +67,8 @@ export function createRelayService({
   getLanAuthEnabled = () => true,
   getPins = () => ({ public: '', lan: '' }),
   isPinCustom = () => false,
-  getRelayConfig = () => ({ url: '', token: '', enabled: false }),
+  getRelayConfig = () => ({ url: '', token: '', caFile: '', enabled: false }),
+  getRelayFetch = null,
   saveRelayConfig = null, // async ({ url, token }) => void：准入批准/密钥轮换时持久化
   // ---- 外接隧道模式 ----
   getTunnelConfig = () => ({ tool: 'frp', binPath: '', config: {} }),
@@ -91,6 +92,7 @@ export function createRelayService({
 
   const createProxyFn = hooks.createProxy ?? createRelayProxy;
   const RelayClientCls = hooks.RelayClient ?? RelayClient;
+  const relayFetch = getRelayFetch ?? fetch;
   const qr = hooks.qrDataUrl ?? qrDataUrl;
 
   let proxy = null;
@@ -174,7 +176,7 @@ export function createRelayService({
     enroll = { phase: 'submitting', serverUrl, requestId: null, detail: '正在提交申请…', deadline: 0, timer: null };
     let res;
     try {
-      res = await fetch(`${httpBase}/__relay/enroll`, {
+      res = await relayFetch(`${httpBase}/__relay/enroll`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ code, info: collectIdentity() }),
@@ -204,7 +206,7 @@ export function createRelayService({
       let body;
       try {
         const httpBase = httpBaseFromServer(enroll.serverUrl);
-        const res = await fetch(`${httpBase}/__relay/enroll/poll`, {
+        const res = await relayFetch(`${httpBase}/__relay/enroll/poll`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ requestId: enroll.requestId }),
@@ -291,6 +293,7 @@ export function createRelayService({
       client = new RelayClientCls({
         serverUrl: cfg.url,
         token: cfg.token,
+        caFile: cfg.caFile,
         proxyPort: p.inletPort ?? p.port,
         identity: collectIdentity(),
         onRotate: (token) => {
@@ -515,7 +518,7 @@ export function createRelayService({
         relayUrl: relayUrl || null,
         relayQr: relayUrl ? await qrCached(relayUrl) : null,
         relayState,
-        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token) },
+        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), caFile: cfg.caFile },
         tunnelRunning: Boolean(tunnel?.running),
         tunnelUrl: tunnelUrl || null,
         tunnelQr: tunnelUrl ? await qrCached(tunnelUrl) : null,

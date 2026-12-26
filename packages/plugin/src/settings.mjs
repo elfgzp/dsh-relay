@@ -68,6 +68,15 @@ export function setRelayUrl(value) {
   return v;
 }
 
+export const relayCaFile = () => read().relayCaFile ?? '';
+export function setRelayCaFile(value) {
+  const v = String(value ?? '').trim();
+  const s = read();
+  if (v) s.relayCaFile = v; else delete s.relayCaFile;
+  write(s);
+  return v;
+}
+
 export const relayToken = () => {
   const v = read().relayToken;
   return typeof v === 'string' ? v : '';

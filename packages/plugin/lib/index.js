@@ -8925,10 +8925,15 @@ function backoffMs(attempt, cap) {
 function tokenEqualStr(a, b) {
   return a === b;
 }
+function readCaBundle(caFile) {
+  var path = String(caFile ?? '').trim();
+  if (!path) return undefined;
+  try { return readCaFileSync(path); } catch { return undefined; }
+}
 var RelayClient = class {
   constructor({ serverUrl, token, proxyPort: proxyPort2, onChange = () => {
   }, log = () => {
-  }, identity = null, onRotate = null, onRevoked = null, hooks = {} }) {
+  }, identity = null, onRotate = null, onRevoked = null, caFile = "", hooks = {} }) {
     this.base = normalizeServerUrl(serverUrl);
     this.token = String(token ?? "");
     this.proxyPort = proxyPort2;
@@ -8937,6 +8942,7 @@ var RelayClient = class {
     this.identity = identity;
     this.onRotate = onRotate;
     this.onRevoked = onRevoked;
+    this.caBundle = readCaBundle(caFile);
     this.WS = hooks.WebSocket ?? wrapper_default;
     this.connectTcp = hooks.connectTcp ?? ((port, cb) => {
       const s = net.connect(port, "127.0.0.1", () => cb(null, s));
@@ -9023,7 +9029,7 @@ var RelayClient = class {
     if (this.stopped) return;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { "x-relay-token": this.token } });
+      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { "x-relay-token": this.token }, ...(this.caBundle ? { ca: this.caBundle } : {}) });
     } catch (err) {
       this._ctlFail(err);
       return;
@@ -9197,7 +9203,7 @@ var RelayClient = class {
     this.dataInflight++;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/data`, { headers: { "x-relay-token": this.token } });
+      ws = new this.WS(`${this.base}/__relay/data`, { headers: { "x-relay-token": this.token }, ...(this.caBundle ? { ca: this.caBundle } : {}) });
     } catch {
       this.dataInflight--;
       this.dataAttempt++;
@@ -9315,7 +9321,7 @@ import { join as join4 } from "node:path";
 
 // src/tunnels/frp.mjs
 import { spawn as spawn2 } from "node:child_process";
-import { mkdirSync as mkdirSync2, writeFileSync } from "node:fs";
+import { mkdirSync as mkdirSync2, writeFileSync, readFileSync as readCaFileSync } from "node:fs";
 import { join as join3 } from "node:path";
 
 // src/tunnels/resolve-bin.mjs
@@ -10161,7 +10167,8 @@ function createRelayService({
   getLanAuthEnabled = () => true,
   getPins = () => ({ public: "", lan: "" }),
   isPinCustom = () => false,
-  getRelayConfig = () => ({ url: "", token: "", enabled: false }),
+  getRelayConfig = () => ({ url: "", token: "", caFile: "", enabled: false }),
+  getRelayFetch = null,
   saveRelayConfig = null,
   // async ({ url, token }) => void：准入批准/密钥轮换时持久化
   // ---- 外接隧道模式 ----
@@ -10188,6 +10195,7 @@ function createRelayService({
   };
   const createProxyFn = hooks.createProxy ?? createRelayProxy;
   const RelayClientCls = hooks.RelayClient ?? RelayClient;
+  const relayFetch = getRelayFetch ?? fetch;
   const qr = hooks.qrDataUrl ?? qrDataUrl;
   let proxy = null;
   let client = null;
@@ -10266,7 +10274,7 @@ function createRelayService({
     enroll = { phase: "submitting", serverUrl, requestId: null, detail: "\u6B63\u5728\u63D0\u4EA4\u7533\u8BF7\u2026", deadline: 0, timer: null };
     let res;
     try {
-      res = await fetch(`${httpBase}/__relay/enroll`, {
+      res = await relayFetch(`${httpBase}/__relay/enroll`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ code, info: collectIdentity() }),
@@ -10298,7 +10306,7 @@ function createRelayService({
       let body;
       try {
         const httpBase = httpBaseFromServer(enroll.serverUrl);
-        const res = await fetch(`${httpBase}/__relay/enroll/poll`, {
+        const res = await relayFetch(`${httpBase}/__relay/enroll/poll`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ requestId: enroll.requestId }),
@@ -10394,6 +10402,7 @@ function createRelayService({
       client = new RelayClientCls({
         serverUrl: cfg.url,
         token: cfg.token,
+        caFile: cfg.caFile,
         proxyPort: p.inletPort ?? p.port,
         identity: collectIdentity(),
         onRotate: (token) => {
@@ -10620,7 +10629,7 @@ function createRelayService({
         relayUrl: relayUrl2 || null,
         relayQr: relayUrl2 ? await qrCached(relayUrl2) : null,
         relayState,
-        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token) },
+        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), caFile: cfg.caFile },
         tunnelRunning: Boolean(tunnel?.running),
         tunnelUrl: tunnelUrl || null,
         tunnelQr: tunnelUrl ? await qrCached(tunnelUrl) : null,
@@ -10866,6 +10875,14 @@ function setRelayEnabled(on) {
   return s.relayEnabled;
 }
 var relayUrl = () => read().relayUrl ?? "";
+var relayCaFile = () => read().relayCaFile ?? "";
+function setRelayCaFile(value) {
+  var v = String(value ?? "").trim();
+  var s2 = read();
+  if (v) s2.relayCaFile = v; else delete s2.relayCaFile;
+  write(s2);
+  return v;
+}
 function setRelayUrl(value) {
   const s = read();
   const v = String(value ?? "").trim();
@@ -11016,7 +11033,7 @@ function apply(ctx, config = {}, internals = {}) {
     getLanAuthEnabled: () => lanAuthEnabled(),
     getPins: () => ({ public: getPin("public"), lan: getPin("lan") }),
     isPinCustom: (kind) => pinCustom(kind),
-    getRelayConfig: () => ({ url: relayUrl(), token: relayToken(), enabled: relayEnabled() }),
+    getRelayConfig: () => ({ url: relayUrl(), token: relayToken(), caFile: relayCaFile(), enabled: relayEnabled() }),
     saveRelayConfig: async ({ url, token }) => {
       if (url !== void 0 && url !== "") setRelayUrl(url);
       if (token !== void 0 && token !== "") setRelayToken(token);
@@ -11108,6 +11125,7 @@ function apply(ctx, config = {}, internals = {}) {
         try {
           if (payload?.url !== void 0) setRelayUrl(payload.url);
           if (payload?.token !== void 0 && payload.token !== "") setRelayToken(payload.token);
+          if (payload?.caFile !== void 0) setRelayCaFile(payload.caFile);
         } catch (err) {
           return fail2(err?.message ?? String(err));
         }

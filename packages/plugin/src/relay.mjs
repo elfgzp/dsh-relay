@@ -4,6 +4,7 @@
 import WebSocket from 'ws';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const PROTOCOL = 1;
 const POOL_SIZE = 8;
@@ -76,10 +77,17 @@ function tokenEqualStr(a, b) { return a === b; }
  * @param {(patch:object)=>void} [opts.onChange] 状态变化回调（合并进快照）
  * @param {object} [opts.identity]  身份档案（连接后上报服务端入档）
  * @param {(token:string)=>void} [opts.onRotate] 服务端轮换密钥后的持久化回调
+ * @param {string} [opts.caFile]   自签/内网服务端的自定义 CA 证书路径
  * @param {object} [opts.hooks]     测试注入：{ WebSocket, connectTcp }
  */
+function readCaBundle(caFile) {
+  const path = String(caFile ?? '').trim();
+  if (!path) return undefined;
+  try { return readFileSync(path); } catch { return undefined; }
+}
+
 export class RelayClient {
-  constructor({ serverUrl, token, proxyPort, onChange = () => {}, log = () => {}, identity = null, onRotate = null, onRevoked = null, hooks = {} }) {
+  constructor({ serverUrl, token, proxyPort, onChange = () => {}, log = () => {}, identity = null, onRotate = null, onRevoked = null, caFile = '', hooks = {} }) {
     this.base = normalizeServerUrl(serverUrl);
     this.token = String(token ?? '');
     this.proxyPort = proxyPort;
@@ -88,6 +96,7 @@ export class RelayClient {
     this.identity = identity;
     this.onRotate = onRotate;
     this.onRevoked = onRevoked;
+    this.wsOptions = { ca: readCaBundle(caFile) };
     this.WS = hooks.WebSocket ?? WebSocket;
     this.connectTcp = hooks.connectTcp ?? ((port, cb) => {
       const s = net.connect(port, '127.0.0.1', () => cb(null, s));
@@ -177,7 +186,7 @@ export class RelayClient {
     if (this.stopped) return;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { 'x-relay-token': this.token } });
+      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca } : {}) });
     } catch (err) {
       this._ctlFail(err);
       return;
@@ -336,7 +345,7 @@ export class RelayClient {
     this.dataInflight++;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/data`, { headers: { 'x-relay-token': this.token } });
+      ws = new this.WS(`${this.base}/__relay/data`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca } : {}) });
     } catch {
       this.dataInflight--;
       this.dataAttempt++;

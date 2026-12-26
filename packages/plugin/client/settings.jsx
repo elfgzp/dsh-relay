@@ -632,7 +632,7 @@ function RelaySettingsTab({ rpcCall, t }) {
 
   const saveCfg = async (andStart) => {
     try {
-      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? '', token: cfgEdit?.token ?? '' })));
+      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? '', token: cfgEdit?.token ?? '', caFile: cfgEdit?.caFile ?? '' })));
       setCfgEdit(null);
       if (andStart) setSt(redactStatus(await call(RELAY_ENDPOINTS.relayStart, { confirm: true })));
     } catch (e) { setCfgEdit((c) => ({ ...c, err: e.message })); }
@@ -673,6 +673,9 @@ function RelaySettingsTab({ rpcCall, t }) {
     h('div', { style: { ...S.field, marginTop: 10 } }, t('cfgStep2')),
     h('input', { style: { ...S.input, fontFamily: 'ui-monospace,Menlo,monospace' }, type: 'password', placeholder: t('tokenPlaceholder'), value: cfgEdit?.token ?? '',
       onChange: (e) => setCfgEdit((c) => ({ ...c, token: e.target.value.trim() })) }),
+    h('div', { style: { ...S.field, marginTop: 10 } }, '自定义 CA 证书路径（自签/内网服务端，可选）'),
+    h('input', { style: S.input, placeholder: '/path/to/relay-ca.crt', value: cfgEdit?.caFile ?? '',
+      onChange: (e) => setCfgEdit((c) => ({ ...c, caFile: e.target.value.trim() })) }),
     h('div', { style: { display: 'flex', gap: 8, marginTop: 12 } },
       h('button', { style: S.primary, disabled: busy, onClick: () => saveCfg(true) }, busy ? t('opening') : t('cfgSave'))));
 

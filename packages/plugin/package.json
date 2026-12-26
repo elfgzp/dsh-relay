@@ -57,7 +57,7 @@
     "url": "https://github.com/elfgzp/dsh-relay/issues"
   },
   "homepage": "https://github.com/elfgzp/dsh-relay#readme",
-  "version": "0.7.0",
+  "version": "0.7.1-dev.ca",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

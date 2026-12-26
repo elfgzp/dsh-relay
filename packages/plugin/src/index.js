@@ -16,7 +16,7 @@ import { installRpc } from './rpc.mjs';
 import {
   lanEnabled, setLanEnabled, lanAuthEnabled, setLanAuthEnabled,
   lanIpOverride, setLanIpOverride, pinCustom, setPinCustom,
-  relayEnabled, setRelayEnabled, relayUrl, setRelayUrl, relayToken, setRelayToken,
+  relayEnabled, setRelayEnabled, relayUrl, setRelayUrl, relayToken, setRelayToken, relayCaFile, setRelayCaFile,
   accessMode, setAccessMode, tunnelConfig, setTunnelConfig,
   tunnelInletPort, setTunnelInletPort,
   resetSettings, proxyPort,
@@ -92,7 +92,7 @@ export function apply(ctx, config = {}, internals = {}) {
     getLanAuthEnabled: () => lanAuthEnabled(),
     getPins: () => ({ public: getPin('public'), lan: getPin('lan') }),
     isPinCustom: (kind) => pinCustom(kind),
-    getRelayConfig: () => ({ url: relayUrl(), token: relayToken(), enabled: relayEnabled() }),
+    getRelayConfig: () => ({ url: relayUrl(), token: relayToken(), caFile: relayCaFile(), enabled: relayEnabled() }),
     saveRelayConfig: async ({ url, token }) => {
       if (url !== undefined && url !== '') setRelayUrl(url);
       if (token !== undefined && token !== '') setRelayToken(token);
@@ -180,6 +180,7 @@ export function apply(ctx, config = {}, internals = {}) {
         try {
           if (payload?.url !== undefined) setRelayUrl(payload.url);
           if (payload?.token !== undefined && payload.token !== '') setRelayToken(payload.token);
+          if (payload?.caFile !== undefined) setRelayCaFile(payload.caFile);
         } catch (err) {
           return fail(err?.message ?? String(err));
         }

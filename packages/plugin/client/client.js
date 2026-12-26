@@ -837,7 +837,7 @@ function RelaySettingsTab({ rpcCall, t }) {
   );
   const saveCfg = async (andStart) => {
     try {
-      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? "", token: cfgEdit?.token ?? "" })));
+      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? "", token: cfgEdit?.token ?? "", caFile: cfgEdit?.caFile ?? "" })));
       setCfgEdit(null);
       if (andStart) setSt(redactStatus(await call(RELAY_ENDPOINTS.relayStart, { confirm: true })));
     } catch (e) {
@@ -907,7 +907,7 @@ function RelaySettingsTab({ rpcCall, t }) {
     (0, import_react.createElement)(
       "div",
       { style: { display: "flex", gap: 8, marginTop: 12 } },
-      (0, import_react.createElement)("button", { style: S.primary, disabled: busy, onClick: () => saveCfg(true) }, busy ? t("opening") : t("cfgSave"))
+      (0, import_react.createElement)("input", { style: S.input, placeholder: "/path/to/relay-ca.crt", value: cfgEdit?.caFile ?? "", onChange: (e) => setCfgEdit((x) => ({ ...x, caFile: e.target.value.trim() })) }), (0, import_react.createElement)("button", { style: S.primary, disabled: busy, onClick: () => saveCfg(true) }, busy ? t("opening") : t("cfgSave"))
     )
   );
   const wanHead = (0, import_react.createElement)(
