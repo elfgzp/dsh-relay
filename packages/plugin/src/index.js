@@ -81,9 +81,14 @@ export function apply(ctx, config = {}, internals = {}) {
     logger.error('dsh-relay: webServer port unavailable | 拿不到 dsh web 端口，插件无法工作');
     return () => {};
   }
+  // dsh web 的绑定地址：代理必须连到它实际监听的那个地址。
+  // dsh web 默认绑具体网卡（如 --host 9.135.10.91），不监听 127.0.0.1，
+  // 所以这里不能写死回环，否则代理一律 502（upstream unreachable）。
+  const dshHost = internals.dshHost ?? ctx.webServer?.host ?? '127.0.0.1';
 
   const service = internals.service ?? createRelayService({
     dshPort,
+    dshHost,
     port: internals.port ?? config.port ?? (proxyPort() || 3082),
     home: internals.home,
     hooks: internals.hooks ?? {},
@@ -118,13 +123,13 @@ export function apply(ctx, config = {}, internals = {}) {
     launchToken: internals.launchToken ?? (() => {
       try {
         if (typeof ctx.connection?.authenticatedUrl === 'function') {
-          const url = new URL(ctx.connection.authenticatedUrl(`http://127.0.0.1:${dshPort}`));
+          const url = new URL(ctx.connection.authenticatedUrl(`http://${dshHost}:${dshPort}`));
           return url.searchParams.get('token') ?? '';
         }
         // dsh >= 0.3.0：emit 收集带 token 的入口 URL
         if (!ctx.webServer) return '';
         const entries = [];
-        ctx.emit(ctx.webServer, 'webserver/entry-url', `http://127.0.0.1:${dshPort}`, entries);
+        ctx.emit(ctx.webServer, 'webserver/entry-url', `http://${dshHost}:${dshPort}`, entries);
         const token = entries
           .map((entry) => { try { return new URL(entry.url).searchParams.get('token'); } catch { return null; } })
           .find(Boolean);

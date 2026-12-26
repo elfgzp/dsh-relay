@@ -1,8 +1,16 @@
 // dsh-relay RPC：设置页 ⇄ Host 控制通道（POST /dsh-relay/<endpoint>）
 //
-// 挂在插件自己 inject 的 webServer 上，用 ctx.connection.requestRejection(req) 做
-// 401/403 信任栅栏（必须以方法形式调用，this 指向不能丢）。wire 格式遵循 DSH 的
-// client-request / server-response 信封：{rpcId, method, payload} → {type:'server-response', rpcId, result}。
+// 挂在插件自己 inject 的 webServer 上。信任栅栏按 DSH 版本分三代：
+//   · dsh >= 0.3.0：webserver/authorize 已经做过准入，handler 直接拿到 peer；
+//     没有 peer 时用 ctx.connection.admit(req) 复问一次（含 Host/Origin 栅栏
+//     与凭据校验）。
+//   · dsh 0.2.x：ctx.connection.requestRejection(req)（0.3.0 已移除）。
+//   · 更老：退回回环 Host 判定。
+// 注意：0.3.0 里 requestRejection 已被移除，若仍按老 API 判断存在性就会
+// 静默落到「仅回环」兜底 —— 浏览器经预览域名/内网 IP 访问时 Host 不是回环，
+// 全部请求被插件自己 403 掉，设置页永远拿不到状态。
+// wire 格式遵循 DSH 的 client-request / server-response 信封：
+// {rpcId, method, payload} → {type:'server-response', rpcId, result}。
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
 const BODY_MAX = 8 * 1024 * 1024;
@@ -40,6 +48,46 @@ export function installRpc(ctx, { channel, handler, log = console }) {
   if (!webServer || typeof webServer.register !== 'function') {
     log.warn?.('dsh-relay: webServer unavailable — settings page disabled | 无 webServer，设置页不可用');
     return () => {};
+  }
+
+  /**
+   * 准入判定。返回 undefined 表示放行，否则返回要回给浏览器的状态码。
+   * @param {import('node:http').IncomingMessage} req
+   * @param {unknown} peer dsh >= 0.3.0 由 webserver/authorize 判定的 Peer
+   */
+  function authorize(req, peer) {
+    const connection = ctx?.connection;
+    // dsh >= 0.3.0：平台已完成准入并把 Peer 交给 handler —— 复用平台判定，
+    // 不再自行猜测「什么 Host 算可信」。
+    if (peer !== undefined) return undefined;
+    // dsh >= 0.3.0：没有 Peer 时显式复问一次准入（Host/Origin 栅栏 + 凭据）。
+    if (typeof connection?.admit === 'function') {
+      try {
+        const admission = connection.admit({
+          headers: req.headers,
+          method: req.method,
+          url: req.url,
+          socket: req.socket,
+        });
+        if (admission && typeof admission === 'object' && !('rejection' in admission)) return undefined;
+        const status = Number(admission?.rejection ?? 403);
+        return status === 401 || status === 403 || status === 503 ? status : 403;
+      } catch {
+        return 403;
+      }
+    }
+    // dsh 0.2.x：旧 API（0.3.0 已移除）。必须以方法形式调用，this 指向不能丢。
+    if (typeof connection?.requestRejection === 'function') {
+      try {
+        const rejection = connection.requestRejection(req);
+        return rejection === undefined ? undefined : rejection;
+      } catch {
+        return 403;
+      }
+    }
+    // 最老版本：仅回环。
+    if (!trustedLoopback(req)) return 403;
+    return undefined;
   }
 
   async function bridge(req, res) {
@@ -102,14 +150,8 @@ export function installRpc(ctx, { channel, handler, log = console }) {
   const route = {
     kind: 'prefix',
     path: channel,
-    handler: async (req, res) => {
-      let rejection;
-      const connection = ctx?.connection;
-      if (typeof connection?.requestRejection === 'function') {
-        try { rejection = connection.requestRejection(req); } catch { rejection = 403; }
-      } else if (!trustedLoopback(req)) {
-        rejection = 403;
-      }
+    handler: async (req, res, peer) => {
+      const rejection = authorize(req, peer);
       if (rejection !== undefined) {
         res.writeHead(rejection, { 'content-type': 'text/plain; charset=utf-8' });
         res.end(rejection === 401 ? 'unauthorized' : 'forbidden');

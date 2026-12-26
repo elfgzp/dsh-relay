@@ -55,10 +55,14 @@ function allLanCandidates() {
 /**
  * @param {object} opts
  * @param {number} opts.dshPort  DSH web 端口
+ * @param {string} [opts.dshHost] DSH web 绑定地址（默认 127.0.0.1）。
+ *   必须来自 ctx.webServer.host：dsh web 默认只绑具体网卡地址（如 --host 9.135.10.91），
+ *   不监听 127.0.0.1 —— 写死回环会让代理连不上上游（502）。
  * @param {object} [opts.hooks]  测试注入 { createProxy, RelayClient, qrDataUrl, lanIPv4 }
  */
 export function createRelayService({
   dshPort,
+  dshHost = '127.0.0.1',
   port = 3082,
   home,
   hooks = {},
@@ -256,7 +260,7 @@ export function createRelayService({
           proxy = await createProxyFn({
             port: p,
             host: '0.0.0.0',
-            upstream: { host: '127.0.0.1', port: dshPort },
+            upstream: { host: dshHost, port: dshPort },
             auth: {
               sessionKey,
               getPin: (kind) => getPins()[kind] ?? '',

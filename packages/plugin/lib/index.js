@@ -8251,7 +8251,7 @@ var require_websocket_server = __commonJS({
 });
 
 // src/index.js
-import { readFileSync as readFileSync3, writeFileSync as writeFileSync5, mkdirSync as mkdirSync6 } from "node:fs";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync5, mkdirSync as mkdirSync6 } from "node:fs";
 import { join as join7, dirname as dirname3 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 import { randomInt as randomInt2 } from "node:crypto";
@@ -8259,7 +8259,7 @@ import { randomInt as randomInt2 } from "node:crypto";
 // src/service.mjs
 var import_qrcode = __toESM(require_lib(), 1);
 import { networkInterfaces, hostname as osHostname, platform as osPlatform, arch as osArch } from "node:os";
-import { readFileSync, rmSync as rmSync2, mkdirSync as mkdirSync4, writeFileSync as writeFileSync3, existsSync as existsSync3 } from "node:fs";
+import { readFileSync as readFileSync2, rmSync as rmSync2, mkdirSync as mkdirSync4, writeFileSync as writeFileSync3, existsSync as existsSync3 } from "node:fs";
 import { join as join5, dirname } from "node:path";
 import { homedir as homedir3 } from "node:os";
 
@@ -8875,6 +8875,7 @@ var wrapper_default = import_websocket.default;
 // src/relay.mjs
 import net from "node:net";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 var POOL_SIZE = 8;
 var PING_INTERVAL_MS = 15e3;
 var PONG_TIMEOUT_MS = 2e4;
@@ -8926,9 +8927,13 @@ function tokenEqualStr(a, b) {
   return a === b;
 }
 function readCaBundle(caFile) {
-  var path = String(caFile ?? '').trim();
-  if (!path) return undefined;
-  try { return readCaFileSync(path); } catch { return undefined; }
+  const path = String(caFile ?? "").trim();
+  if (!path) return void 0;
+  try {
+    return readFileSync(path);
+  } catch {
+    return void 0;
+  }
 }
 var RelayClient = class {
   constructor({ serverUrl, token, proxyPort: proxyPort2, onChange = () => {
@@ -8942,7 +8947,7 @@ var RelayClient = class {
     this.identity = identity;
     this.onRotate = onRotate;
     this.onRevoked = onRevoked;
-    this.caBundle = readCaBundle(caFile);
+    this.wsOptions = { ca: readCaBundle(caFile) };
     this.WS = hooks.WebSocket ?? wrapper_default;
     this.connectTcp = hooks.connectTcp ?? ((port, cb) => {
       const s = net.connect(port, "127.0.0.1", () => cb(null, s));
@@ -9029,7 +9034,7 @@ var RelayClient = class {
     if (this.stopped) return;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { "x-relay-token": this.token }, ...(this.caBundle ? { ca: this.caBundle } : {}) });
+      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { "x-relay-token": this.token }, ...this.wsOptions.ca ? { ca: this.wsOptions.ca } : {} });
     } catch (err) {
       this._ctlFail(err);
       return;
@@ -9203,7 +9208,7 @@ var RelayClient = class {
     this.dataInflight++;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/data`, { headers: { "x-relay-token": this.token }, ...(this.caBundle ? { ca: this.caBundle } : {}) });
+      ws = new this.WS(`${this.base}/__relay/data`, { headers: { "x-relay-token": this.token }, ...this.wsOptions.ca ? { ca: this.wsOptions.ca } : {} });
     } catch {
       this.dataInflight--;
       this.dataAttempt++;
@@ -9321,7 +9326,7 @@ import { join as join4 } from "node:path";
 
 // src/tunnels/frp.mjs
 import { spawn as spawn2 } from "node:child_process";
-import { mkdirSync as mkdirSync2, writeFileSync, readFileSync as readCaFileSync } from "node:fs";
+import { mkdirSync as mkdirSync2, writeFileSync } from "node:fs";
 import { join as join3 } from "node:path";
 
 // src/tunnels/resolve-bin.mjs
@@ -10159,6 +10164,7 @@ function allLanCandidates() {
 }
 function createRelayService({
   dshPort,
+  dshHost = "127.0.0.1",
   port = 3082,
   home,
   hooks = {},
@@ -10361,7 +10367,7 @@ function createRelayService({
           proxy = await createProxyFn({
             port: p,
             host: "0.0.0.0",
-            upstream: { host: "127.0.0.1", port: dshPort },
+            upstream: { host: dshHost, port: dshPort },
             auth: {
               sessionKey,
               getPin: (kind) => getPins()[kind] ?? "",
@@ -10577,7 +10583,7 @@ function createRelayService({
     /** 重启后自动恢复：按持久化的接入方式（mode）重新拉起；无标记则不动。 */
     async restoreIfNeeded() {
       try {
-        readFileSync(autoMarkerPath, "utf8");
+        readFileSync2(autoMarkerPath, "utf8");
       } catch {
         return false;
       }
@@ -10690,6 +10696,35 @@ function installRpc(ctx, { channel, handler, log = console }) {
     return () => {
     };
   }
+  function authorize(req, peer) {
+    const connection = ctx?.connection;
+    if (peer !== void 0) return void 0;
+    if (typeof connection?.admit === "function") {
+      try {
+        const admission = connection.admit({
+          headers: req.headers,
+          method: req.method,
+          url: req.url,
+          socket: req.socket
+        });
+        if (admission && typeof admission === "object" && !("rejection" in admission)) return void 0;
+        const status = Number(admission?.rejection ?? 403);
+        return status === 401 || status === 403 || status === 503 ? status : 403;
+      } catch {
+        return 403;
+      }
+    }
+    if (typeof connection?.requestRejection === "function") {
+      try {
+        const rejection = connection.requestRejection(req);
+        return rejection === void 0 ? void 0 : rejection;
+      } catch {
+        return 403;
+      }
+    }
+    if (!trustedLoopback(req)) return 403;
+    return void 0;
+  }
   async function bridge(req, res) {
     const abort = new AbortController();
     res.on("close", () => {
@@ -10757,18 +10792,8 @@ function installRpc(ctx, { channel, handler, log = console }) {
   const route = {
     kind: "prefix",
     path: channel,
-    handler: async (req, res) => {
-      let rejection;
-      const connection = ctx?.connection;
-      if (typeof connection?.requestRejection === "function") {
-        try {
-          rejection = connection.requestRejection(req);
-        } catch {
-          rejection = 403;
-        }
-      } else if (!trustedLoopback(req)) {
-        rejection = 403;
-      }
+    handler: async (req, res, peer) => {
+      const rejection = authorize(req, peer);
       if (rejection !== void 0) {
         res.writeHead(rejection, { "content-type": "text/plain; charset=utf-8" });
         res.end(rejection === 401 ? "unauthorized" : "forbidden");
@@ -10798,7 +10823,7 @@ function installRpc(ctx, { channel, handler, log = console }) {
 }
 
 // src/settings.mjs
-import { readFileSync as readFileSync2, writeFileSync as writeFileSync4, mkdirSync as mkdirSync5, rmSync as rmSync3 } from "node:fs";
+import { readFileSync as readFileSync3, writeFileSync as writeFileSync4, mkdirSync as mkdirSync5, rmSync as rmSync3 } from "node:fs";
 import { join as join6, dirname as dirname2 } from "node:path";
 import { homedir as homedir4 } from "node:os";
 
@@ -10817,7 +10842,7 @@ function settingsPath() {
 }
 function read() {
   try {
-    const raw = JSON.parse(readFileSync2(settingsPath(), "utf8"));
+    const raw = JSON.parse(readFileSync3(settingsPath(), "utf8"));
     return raw && typeof raw === "object" ? raw : {};
   } catch {
     return {};
@@ -10875,19 +10900,20 @@ function setRelayEnabled(on) {
   return s.relayEnabled;
 }
 var relayUrl = () => read().relayUrl ?? "";
-var relayCaFile = () => read().relayCaFile ?? "";
-function setRelayCaFile(value) {
-  var v = String(value ?? "").trim();
-  var s2 = read();
-  if (v) s2.relayCaFile = v; else delete s2.relayCaFile;
-  write(s2);
-  return v;
-}
 function setRelayUrl(value) {
   const s = read();
   const v = String(value ?? "").trim();
   if (v) s.relayUrl = v;
   else delete s.relayUrl;
+  write(s);
+  return v;
+}
+var relayCaFile = () => read().relayCaFile ?? "";
+function setRelayCaFile(value) {
+  const v = String(value ?? "").trim();
+  const s = read();
+  if (v) s.relayCaFile = v;
+  else delete s.relayCaFile;
   write(s);
   return v;
 }
@@ -10984,7 +11010,7 @@ function pinPath(kind) {
 }
 function readPin(kind) {
   try {
-    const v = readFileSync3(pinPath(kind), "utf8").trim();
+    const v = readFileSync4(pinPath(kind), "utf8").trim();
     if (PIN_RE.test(v)) return v;
   } catch {
   }
@@ -11023,8 +11049,10 @@ function apply(ctx, config = {}, internals = {}) {
     return () => {
     };
   }
+  const dshHost = internals.dshHost ?? ctx.webServer?.host ?? "127.0.0.1";
   const service = internals.service ?? createRelayService({
     dshPort,
+    dshHost,
     port: internals.port ?? config.port ?? (proxyPort() || 3082),
     home: internals.home,
     hooks: internals.hooks ?? {},
@@ -11051,7 +11079,7 @@ function apply(ctx, config = {}, internals = {}) {
     },
     pluginVersion: (() => {
       try {
-        return JSON.parse(readFileSync3(new URL("../package.json", import.meta.url), "utf8")).version;
+        return JSON.parse(readFileSync4(new URL("../package.json", import.meta.url), "utf8")).version;
       } catch {
         return "";
       }
@@ -11067,12 +11095,12 @@ function apply(ctx, config = {}, internals = {}) {
     launchToken: internals.launchToken ?? (() => {
       try {
         if (typeof ctx.connection?.authenticatedUrl === "function") {
-          const url = new URL(ctx.connection.authenticatedUrl(`http://127.0.0.1:${dshPort}`));
+          const url = new URL(ctx.connection.authenticatedUrl(`http://${dshHost}:${dshPort}`));
           return url.searchParams.get("token") ?? "";
         }
         if (!ctx.webServer) return "";
         const entries = [];
-        ctx.emit(ctx.webServer, "webserver/entry-url", `http://127.0.0.1:${dshPort}`, entries);
+        ctx.emit(ctx.webServer, "webserver/entry-url", `http://${dshHost}:${dshPort}`, entries);
         const token = entries.map((entry) => {
           try {
             return new URL(entry.url).searchParams.get("token");
