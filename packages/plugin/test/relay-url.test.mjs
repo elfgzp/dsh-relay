@@ -6,16 +6,16 @@ const { relayAccessUrl, publicUrlFromServer } = await import('../src/relay.mjs')
 
 describe('relayAccessUrl', () => {
   test('portal 服务端 → /_/?pick=<clientId>，保留端口', () => {
-    const pub = publicUrlFromServer('https://dshrelay.route.xpot.cc:9999');
-    assert.equal(pub, 'https://dshrelay.route.xpot.cc:9999/');
-    const url = relayAccessUrl(pub, { portal: true, client: 'vy-48ea6293375e' });
-    assert.equal(url, 'https://dshrelay.route.xpot.cc:9999/_/?pick=vy-48ea6293375e');
+    const pub = publicUrlFromServer('https://relay.example.org:9999');
+    assert.equal(pub, 'https://relay.example.org:9999/');
+    const url = relayAccessUrl(pub, { portal: true, client: 'sample-client' });
+    assert.equal(url, 'https://relay.example.org:9999/_/?pick=sample-client');
   });
 
   test('旧服务端（无 portal 标记）→ 原样公网 URL（无尾斜杠）', () => {
-    const pub = publicUrlFromServer('dshrelay.route.xpot.cc:9999');
-    assert.equal(relayAccessUrl(pub, { portal: false, client: 'x' }), 'https://dshrelay.route.xpot.cc:9999');
-    assert.equal(relayAccessUrl(pub, null), 'https://dshrelay.route.xpot.cc:9999');
+    const pub = publicUrlFromServer('relay.example.org:9999');
+    assert.equal(relayAccessUrl(pub, { portal: false, client: 'x' }), 'https://relay.example.org:9999');
+    assert.equal(relayAccessUrl(pub, null), 'https://relay.example.org:9999');
   });
 
   test('hello 未带 client id → 原样 URL，不出坏链接', () => {

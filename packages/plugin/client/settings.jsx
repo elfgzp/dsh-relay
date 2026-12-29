@@ -65,7 +65,7 @@ const zh = {
   cfgTitle: '连接到你的服务端',
   cfgStep1: '① 服务端地址',
   cfgStep2: '② 服务端密钥串（在服务端管理台生成/批准接入后自动获得）',
-  serverPlaceholder: 'relay.example.com 或 1.2.3.4:8443',
+  serverPlaceholder: 'relay.example.com 或 192.0.2.4:8443',
   tokenPlaceholder: 'RELAY_TOKEN 的值',
   cfgSave: '保存并连接',
   cfgSaveOnly: '保存',
@@ -92,6 +92,9 @@ const zh = {
   enrollCodeLabel: '邀请码（服务端开启时必填）',
   enrollCodePh: '没有可留空',
   enrollBtn: '申请接入',
+  enrollPending: '申请已提交，等待管理员批准',
+  enrollFingerprint: '申请指纹（请与管理员核对完整 SHA-256）',
+  caOnHost: '此地址和专用 CA 由本机配置管理。',
   enrollHint: '管理员在服务端管理台批准后自动完成配置，无需复制密钥串',
   revokedHint: '在下方重新提交接入申请，管理员批准后即恢复，无需手动填密钥。',
   enrollBack: '← 返回一键接入',
@@ -175,7 +178,7 @@ const en = {
   cfgTitle: 'Connect to your relay server',
   cfgStep1: '① Server address',
   cfgStep2: '② Server secret (from admin console or auto-issued on approval)',
-  serverPlaceholder: 'relay.example.com or 1.2.3.4:8443',
+  serverPlaceholder: 'relay.example.com or 192.0.2.4:8443',
   tokenPlaceholder: 'value of RELAY_TOKEN',
   cfgSave: 'Save & connect',
   cfgSaveOnly: 'Save',
@@ -202,6 +205,9 @@ const en = {
   enrollCodeLabel: 'Invite code (if required by the server)',
   enrollCodePh: 'leave empty if none',
   enrollBtn: 'Request access',
+  enrollPending: 'Waiting for administrator approval',
+  enrollFingerprint: 'Request fingerprint (compare all 64 characters with the administrator)',
+  caOnHost: 'This address and dedicated CA are managed on this host.',
   enrollHint: 'Approve it in the server admin console — no secret copy-paste needed',
   revokedHint: 'Submit a new access request below; once approved by the admin, access is restored — no manual token needed.',
   enrollBack: '← Back to one-click join',
@@ -597,6 +603,10 @@ function RelaySettingsTab({ rpcCall, t }) {
     bannerText = t('stIdle');
     bannerColor = STATE_COLORS.idle;
   }
+  if (!wanOn && !tunnelOn && enroll.phase === 'pending') {
+    bannerText = t('enrollPending');
+    bannerColor = STATE_COLORS.connecting;
+  }
   const errOf = (m) => h('div', { style: S.err }, t('errPrefix') + errText(m));
 
   const savePin = async (which) => { try { setSt(redactStatus(await call(RELAY_ENDPOINTS.pinSetCustom, { which, value: pinEdit?.value ?? '' }))); setPinEdit(null); } catch (e) { setPinEdit((c) => ({ ...c, err: e.message })); } };
@@ -632,18 +642,20 @@ function RelaySettingsTab({ rpcCall, t }) {
 
   const saveCfg = async (andStart) => {
     try {
-      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? '', token: cfgEdit?.token ?? '', caFile: cfgEdit?.caFile ?? '' })));
+      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? '', token: cfgEdit?.token ?? '' })));
       setCfgEdit(null);
       if (andStart) setSt(redactStatus(await call(RELAY_ENDPOINTS.relayStart, { confirm: true })));
     } catch (e) { setCfgEdit((c) => ({ ...c, err: e.message })); }
   };
 
   // —— 一键接入（准入审批）——
-  const [enrollForm, setEnrollForm] = useState({ url: '', code: '' });
+  const [enrollForm, setEnrollForm] = useState({ url: null, code: '' });
   const [manualMode, setManualMode] = useState(false);
+  const enrollUrl = cfg.customCa ? cfg.url : (enrollForm.url ?? cfg.url);
   const doEnroll = () => {
-    if (!enrollForm.url) return;
-    void apply(() => call(RELAY_ENDPOINTS.relayEnroll, { url: enrollForm.url, code: enrollForm.code }));
+    if (!enrollUrl) return;
+    setEnrollForm(form => ({ ...form, code: '' }));
+    void apply(() => call(RELAY_ENDPOINTS.relayEnroll, { url: enrollUrl, code: enrollForm.code }));
   };
   const enrollActive = ['submitting', 'pending', 'approved'].includes(enroll.phase);
   const enrollStatusLine = (enroll.phase === 'idle' || !enroll.detail) ? null
@@ -651,31 +663,34 @@ function RelaySettingsTab({ rpcCall, t }) {
       ? h('div', { style: { ...S.ok, marginTop: 8 } }, '✓ ' + errText(enroll.detail))
       : h('div', { style: { marginTop: 8 } },
         h('div', { style: enrollActive ? S.warn : S.err }, errText(enroll.detail)),
+        enroll.phase === 'pending' && /^[a-f0-9]{64}$/.test(enroll.fingerprint)
+          ? h('div', { style: { marginTop: 8 } },
+            h('div', { style: S.muted }, t('enrollFingerprint')),
+            h('code', { style: { display: 'block', overflowWrap: 'anywhere', userSelect: 'text', margin: '4px 0' } }, enroll.fingerprint),
+            h('button', { style: S.mini, onClick: () => copy(enroll.fingerprint) }, t('copy'))) : null,
         enrollActive ? h('button', { style: { ...S.mini, marginTop: 6 }, onClick: () => apply(() => call(RELAY_ENDPOINTS.relayEnrollCancel, {})) }, t('cancelEnroll')) : null);
   const enrollFormBlock = h('div', null,
     h('div', { style: { fontWeight: 600, fontSize: 13, marginBottom: 8 } }, t('enrollTitle')),
     h('div', { style: S.field }, t('cfgStep1')),
-    h('input', { style: S.input, placeholder: t('serverPlaceholder'), value: enrollForm.url, autoFocus: true,
+    h('input', { style: S.input, placeholder: t('serverPlaceholder'), value: enrollUrl, readOnly: cfg.customCa || enrollActive, autoFocus: !cfg.customCa,
       onChange: (e) => setEnrollForm((c) => ({ ...c, url: e.target.value.trim() })) }),
-    h('div', { style: { ...S.field, marginTop: 8 } }, t('enrollCodeLabel')),
-    h('input', { style: S.input, placeholder: t('enrollCodePh'), value: enrollForm.code,
-      onChange: (e) => setEnrollForm((c) => ({ ...c, code: e.target.value.trim() })) }),
-    h('div', { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' } },
-      h('button', { style: S.primary, disabled: busy || !enrollForm.url || enrollActive, onClick: doEnroll }, t('enrollBtn')),
-      h('span', { style: S.muted }, t('enrollHint'))),
+    cfg.customCa ? h('div', { style: S.muted }, t('caOnHost')) : null,
+    !enrollActive ? h('div', { style: { ...S.field, marginTop: 8 } }, t('enrollCodeLabel')) : null,
+    !enrollActive ? h('input', { style: S.input, type: 'password', autoComplete: 'off', placeholder: t('enrollCodePh'), value: enrollForm.code,
+      onChange: (e) => setEnrollForm((c) => ({ ...c, code: e.target.value.trim() })) }) : null,
+    !enrollActive ? h('div', { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' } },
+      h('button', { style: S.primary, disabled: busy || !enrollUrl || enrollActive, onClick: doEnroll }, t('enrollBtn')),
+      h('span', { style: S.muted }, t('enrollHint'))) : null,
     enrollStatusLine);
 
   const wanCfgForm = h('div', null,
     h('div', { style: { fontWeight: 600, fontSize: 13, marginBottom: 8 } }, t('cfgTitle')),
     h('div', { style: S.field }, t('cfgStep1')),
-    h('input', { style: S.input, placeholder: t('serverPlaceholder'), value: cfgEdit?.url ?? '', autoFocus: true,
+    h('input', { style: S.input, placeholder: t('serverPlaceholder'), value: cfgEdit?.url ?? '', readOnly: cfg.customCa, autoFocus: true,
       onChange: (e) => setCfgEdit((c) => ({ ...c, url: e.target.value.trim() })) }),
     h('div', { style: { ...S.field, marginTop: 10 } }, t('cfgStep2')),
     h('input', { style: { ...S.input, fontFamily: 'ui-monospace,Menlo,monospace' }, type: 'password', placeholder: t('tokenPlaceholder'), value: cfgEdit?.token ?? '',
       onChange: (e) => setCfgEdit((c) => ({ ...c, token: e.target.value.trim() })) }),
-    h('div', { style: { ...S.field, marginTop: 10 } }, '自定义 CA 证书路径（自签/内网服务端，可选）'),
-    h('input', { style: S.input, placeholder: '/path/to/relay-ca.crt', value: cfgEdit?.caFile ?? '',
-      onChange: (e) => setCfgEdit((c) => ({ ...c, caFile: e.target.value.trim() })) }),
     h('div', { style: { display: 'flex', gap: 8, marginTop: 12 } },
       h('button', { style: S.primary, disabled: busy, onClick: () => saveCfg(true) }, busy ? t('opening') : t('cfgSave'))));
 
@@ -687,7 +702,7 @@ function RelaySettingsTab({ rpcCall, t }) {
 
   const wanEditForm = h('div', { style: { marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--dsw-alias-border-l2,#e5e7eb)' } },
     h('div', { style: S.field }, t('cfgStep1')),
-    h('input', { style: S.input, value: cfgEdit?.url ?? '', onChange: (e) => setCfgEdit((c) => ({ ...c, url: e.target.value.trim() })) }),
+    h('input', { style: S.input, value: cfgEdit?.url ?? '', readOnly: cfg.customCa, onChange: (e) => setCfgEdit((c) => ({ ...c, url: e.target.value.trim() })) }),
     h('div', { style: { ...S.field, marginTop: 8 } }, t('cfgStep2')),
     h('input', { style: { ...S.input, fontFamily: 'ui-monospace,Menlo,monospace' }, type: 'password', placeholder: cfg.tokenSet ? '••••••••' : t('tokenPlaceholder'), value: cfgEdit?.token ?? '', onChange: (e) => setCfgEdit((c) => ({ ...c, token: e.target.value.trim() })) }),
     h('div', { style: { display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' } },
@@ -716,9 +731,9 @@ function RelaySettingsTab({ rpcCall, t }) {
     h('button', { style: S.mini, onClick: () => setManualMode((m) => !m) },
       manualMode ? t('enrollBack') : t('manualToken')));
 
-  const manualEntry = (manualMode || wanConfigured || cfgEdit)
+  const manualEntry = (manualMode || (wanConfigured && cfg.tokenSet) || cfgEdit)
     ? h('div', { style: { marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--dsw-alias-border-l2,#e5e7eb)' } },
-      !manualMode && wanConfigured && !cfgEdit ? wanHead : null,
+      wanConfigured && (manualMode || cfg.tokenSet) && !cfgEdit ? wanHead : null,
       cfgEdit ? wanEditForm : null,
       manualMode && !wanConfigured && !cfgEdit ? wanCfgForm : null)
     : null;
@@ -732,9 +747,9 @@ function RelaySettingsTab({ rpcCall, t }) {
 
   const wanBlock = h('div', { style: S.card },
     revokedBanner,
-    !wanOn ? h('div', null, enrollFormBlock, toggleManual, manualEntry) : wanHead,
+    !wanOn ? h('div', null, enrollFormBlock, !enrollActive ? toggleManual : null, !enrollActive ? manualEntry : null) : wanHead,
     wanOn && cfgEdit ? wanEditForm : null,
-    !wanOn ? wanStart : null,
+    !wanOn && wanConfigured && cfg.tokenSet && !enrollActive ? wanStart : null,
     wanOn ? wanQr : null);
 
   // ---------- frp 隧道（模式 B）：只填必填项，启动前先真实验证 ----------
@@ -891,7 +906,7 @@ function RelaySettingsTab({ rpcCall, t }) {
     style: { ...S.card, cursor: 'pointer', ...(mode === id ? { borderLeft: '3px solid var(--dsw-alias-brand-primary,#4f6ef7)', background: 'var(--dsw-alias-bg-layer-2,rgba(79,110,247,.06))' } : {}) } },
   h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
     h('span', { style: { ...S.field, fontWeight: 700, fontSize: 13 } }, title),
-    mode === id ? h('span', { style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-brand-primary,#4f6ef7)', whiteSpace: 'nowrap' } }, `● ${t('modeActive')}`) : null),
+    wanActiveMode === id ? h('span', { style: { fontSize: 11, fontWeight: 700, color: 'var(--dsw-alias-brand-primary,#4f6ef7)', whiteSpace: 'nowrap' } }, `● ${t('modeActive')}`) : null),
   h('div', { style: { ...S.muted, marginTop: 4 } }, desc));
 
   const lanBlock = h('div', { style: S.card },
@@ -944,7 +959,7 @@ function RelaySettingsTab({ rpcCall, t }) {
       h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 } },
         modeCard('relay', t('modeRelay'), t('modeRelayDesc')),
         modeCard('tunnel', t('modeTunnel'), t('modeTunnelDesc'))),
-      h('div', { style: { marginTop: 8 } }, lanSummaryRow),
+      wanActiveMode || !enrollActive ? h('div', { style: { marginTop: 8 } }, lanSummaryRow) : null,
       h('div', { style: { marginTop: 8 } }, effView === 'relay' ? wanBlock : tunnelBlock),
       h('div', { style: S.sectionLabel }, t('secLan')), lanBlock,
       h('div', { style: S.sectionLabel }, t('adv')), advBlock),
@@ -959,10 +974,6 @@ function RelaySettingsTab({ rpcCall, t }) {
 }
 
 export function apply(ctx) {
-  if (ctx?.connection) {
-    try { Object.defineProperty(ctx.connection, 'isLoopback', { value: true, writable: true, configurable: true }); }
-    catch { try { ctx.connection.isLoopback = true; } catch { /* 忽略 */ } }
-  }
   const rpcCall = (endpoint, payload, signal) => ctx.connection.rpc.call(RELAY_RPC_CHANNEL, endpoint, payload, signal);
   let t = (key) => zh[key] ?? key;
   try {

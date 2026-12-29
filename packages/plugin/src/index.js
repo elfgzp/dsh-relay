@@ -12,11 +12,12 @@ import { homedir } from 'node:os';
 import { randomInt } from 'node:crypto';
 
 import { createRelayService } from './service.mjs';
+import { checkRelayScope } from './relay.mjs';
 import { installRpc } from './rpc.mjs';
 import {
   lanEnabled, setLanEnabled, lanAuthEnabled, setLanAuthEnabled,
   lanIpOverride, setLanIpOverride, pinCustom, setPinCustom,
-  relayEnabled, setRelayEnabled, relayUrl, setRelayUrl, relayToken, setRelayToken, relayCaFile, setRelayCaFile,
+  relayEnabled, setRelayEnabled, relayUrl, setRelayUrl, relayToken, setRelayToken, relayCaFile, relayRedactNetwork,
   accessMode, setAccessMode, tunnelConfig, setTunnelConfig,
   tunnelInletPort, setTunnelInletPort,
   resetSettings, proxyPort,
@@ -82,7 +83,7 @@ export function apply(ctx, config = {}, internals = {}) {
     return () => {};
   }
   // dsh web 的绑定地址：代理必须连到它实际监听的那个地址。
-  // dsh web 默认绑具体网卡（如 --host 9.135.10.91），不监听 127.0.0.1，
+  // dsh web 默认绑具体网卡（如 --host 192.0.2.15），不监听 127.0.0.1，
   // 所以这里不能写死回环，否则代理一律 502（upstream unreachable）。
   const dshHost = internals.dshHost ?? ctx.webServer?.host ?? '127.0.0.1';
 
@@ -97,10 +98,13 @@ export function apply(ctx, config = {}, internals = {}) {
     getLanAuthEnabled: () => lanAuthEnabled(),
     getPins: () => ({ public: getPin('public'), lan: getPin('lan') }),
     isPinCustom: (kind) => pinCustom(kind),
-    getRelayConfig: () => ({ url: relayUrl(), token: relayToken(), caFile: relayCaFile(), enabled: relayEnabled() }),
-    saveRelayConfig: async ({ url, token }) => {
+    getRelayConfig: () => ({
+      url: relayUrl(), token: relayToken(), caFile: relayCaFile(),
+      enabled: relayEnabled(), redactNetwork: relayRedactNetwork(),
+    }),
+    saveRelayConfig: async ({ url, token, redactNetwork }) => {
       if (url !== undefined && url !== '') setRelayUrl(url);
-      if (token !== undefined && token !== '') setRelayToken(token);
+      if (token !== undefined && token !== '') setRelayToken(token, { redactNetwork });
       setRelayEnabled(true);
     },
     // ---- 外接隧道 ----
@@ -183,25 +187,33 @@ export function apply(ctx, config = {}, internals = {}) {
 
       case 'relay.setConfig': {
         try {
-          if (payload?.url !== undefined) setRelayUrl(payload.url);
+          if (payload?.caFile) return fail('请在主机本地配置 CA | Configure the CA on the host');
+          if (payload?.url !== undefined) {
+            checkRelayScope({ url: relayUrl(), caFile: relayCaFile() }, payload.url);
+            setRelayUrl(payload.url);
+          }
           if (payload?.token !== undefined && payload.token !== '') setRelayToken(payload.token);
-          if (payload?.caFile !== undefined) setRelayCaFile(payload.caFile);
         } catch (err) {
           return fail(err?.message ?? String(err));
         }
         return await statusPayload();
       }
 
+      case 'relay.enrollState':
+        return ok(service.enrollState());
+
       case 'relay.enroll': {
         const url = String(payload?.url ?? '').trim();
         if (!url) return fail('请填写服务端地址 | server address required');
-        try { void service.enroll(url, String(payload?.code ?? '')); } catch (err) { return fail(err?.message ?? String(err)); }
-        return await statusPayload();
+        try {
+          await service.enroll(url, String(payload?.code ?? ''), { onlyIfUnconfigured: payload.redacted === true });
+        } catch (err) { return fail(err?.message ?? String(err)); }
+        return payload.redacted === true ? ok(service.enrollState()) : await statusPayload();
       }
 
       case 'relay.enroll.cancel':
         service.enrollCancel();
-        return await statusPayload();
+        return payload?.redacted === true ? ok(service.enrollState()) : await statusPayload();
 
       // ---- 外接隧道 ----
       case 'tunnel.status':
@@ -257,6 +269,7 @@ export function apply(ctx, config = {}, internals = {}) {
         return await statusPayload();
 
       case 'lan.setEnabled':
+        await service.rebindLan(payload?.on === true);
         setLanEnabled(payload?.on === true);
         return await statusPayload();
 
@@ -279,7 +292,9 @@ export function apply(ctx, config = {}, internals = {}) {
         if (payload?.confirm !== true) return fail('恢复出厂需要确认 | reset requires confirmation');
         service.stopRelay();
         service.stopTunnel();
+        service.enrollCancel();
         resetSettings();
+        await service.rebindLan(lanEnabled());
         const pins = resetPins();
         return ok({ ...(await service.status()), accessToken: pins.public, lanToken: pins.lan });
       }

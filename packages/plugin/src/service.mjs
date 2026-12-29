@@ -7,8 +7,10 @@ import { readFileSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import QRCode from 'qrcode';
+import { createHash } from 'node:crypto';
+import { enrollmentTransport } from './enrollment.mjs';
 import { createRelayProxy } from './proxy.mjs';
-import { RelayClient, publicUrlFromServer, relayAccessUrl, httpBaseFromServer } from './relay.mjs';
+import { RelayClient, publicUrlFromServer, relayAccessUrl, httpBaseFromServer, checkRelayScope } from './relay.mjs';
 import { createTunnelManager } from './tunnel.mjs';
 import { getAdapter } from './tunnels/index.mjs';
 import { freeLoopbackPort } from './tunnels/resolve-bin.mjs';
@@ -56,7 +58,7 @@ function allLanCandidates() {
  * @param {object} opts
  * @param {number} opts.dshPort  DSH web 端口
  * @param {string} [opts.dshHost] DSH web 绑定地址（默认 127.0.0.1）。
- *   必须来自 ctx.webServer.host：dsh web 默认只绑具体网卡地址（如 --host 9.135.10.91），
+ *   必须来自 ctx.webServer.host：dsh web 默认只绑具体网卡地址（如 --host 192.0.2.15），
  *   不监听 127.0.0.1 —— 写死回环会让代理连不上上游（502）。
  * @param {object} [opts.hooks]  测试注入 { createProxy, RelayClient, qrDataUrl, lanIPv4 }
  */
@@ -100,6 +102,7 @@ export function createRelayService({
   const qr = hooks.qrDataUrl ?? qrDataUrl;
 
   let proxy = null;
+  let rebinding = false;
   let client = null;
   let tunnel = null;
   let relayState = { phase: 'idle', detail: '', attempts: 0, nextRetryAt: null, server: null };
@@ -146,10 +149,11 @@ export function createRelayService({
   const ENROLL_TIMEOUT_MS = 10 * 60_000;
   let enroll = null; // {phase, serverUrl, requestId, detail, deadline, timer}
 
-  function collectIdentity() {
+  function collectIdentity(redactNetwork = false) {
     const macs = [];
     const ips = [];
-    for (const addrs of Object.values(networkInterfaces())) {
+    const interfaces = redactNetwork ? [] : Object.values(networkInterfaces());
+    for (const addrs of interfaces) {
       for (const addr of addrs ?? []) {
         if (addr.mac && addr.mac !== '00:00:00:00:00:00' && !macs.includes(addr.mac)) macs.push(addr.mac);
         if (addr.family === 'IPv4' && !addr.internal && !ips.includes(addr.address)) ips.push(addr.address);
@@ -173,30 +177,34 @@ export function createRelayService({
   }
 
   /** 客户端主动申请接入：POST /__relay/enroll 后轮询直至批准/拒绝/过期。 */
-  async function enrollStart(serverUrl, code = '') {
+  async function enrollStart(serverUrl, code = '', { onlyIfUnconfigured = false } = {}) {
     const httpBase = httpBaseFromServer(serverUrl);
     if (!httpBase) throw new Error('服务端地址无效 | invalid server address');
+    const cfg = getRelayConfig();
+    if (onlyIfUnconfigured && (cfg.token || client?.running || ['submitting', 'pending', 'approved'].includes(enroll?.phase))) {
+      throw new Error('已有授权或正在申请，请在 DSH Relay 设置中查看 | Relay configured or enrollment in progress');
+    }
+    checkRelayScope(cfg, httpBase);
+    const post = enrollmentTransport(httpBase, cfg.caFile, relayFetch);
     enrollClear();
-    enroll = { phase: 'submitting', serverUrl, requestId: null, detail: '正在提交申请…', deadline: 0, timer: null };
+    const current = { phase: 'submitting', serverUrl: httpBase, detail: '正在提交申请…', post, onlyIfUnconfigured };
+    enroll = current;
     let res;
     try {
-      res = await relayFetch(`${httpBase}/__relay/enroll`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ code, info: collectIdentity() }),
-        signal: AbortSignal.timeout(10_000),
-      });
-    } catch (err) {
-      enrollSetState('error', `无法连接服务端：${err?.cause?.message ?? err?.message ?? err}`);
+      res = await post(false, { code, info: collectIdentity(onlyIfUnconfigured || cfg.redactNetwork) });
+    } catch {
+      if (enroll === current) enrollSetState('error', '连接失败，请检查服务器地址和证书 | Check the relay URL and certificate');
       return;
     }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) {
+    const body = await res.json().catch(() => null);
+    if (enroll !== current) return;
+    if (!res.ok || !body?.ok || typeof body.requestId !== 'string' || !body.requestId) {
       const msgs = { 'bad-code': '邀请码错误', 'rate-limited': '尝试过于频繁，请稍后再试', 'pending-full': '服务端待审批队列已满', 'bad-identity': '申请被拒绝' };
-      enrollSetState('error', msgs[body.error] ?? `申请失败（${res.status}）`);
+      enrollSetState('error', msgs[body?.error] ?? `申请失败（${res.status}）`);
       return;
     }
     enroll.requestId = body.requestId;
+    enroll.fingerprint = createHash('sha256').update(body.requestId, 'utf8').digest('hex');
     enroll.deadline = Date.now() + ENROLL_TIMEOUT_MS;
     enrollSetState('pending', '申请已提交，等待管理员在服务端管理台批准…（10 分钟内有效）');
     enrollPoll();
@@ -207,35 +215,38 @@ export function createRelayService({
     if (Date.now() > enroll.deadline) { enrollSetState('expired', '申请已过期，请重新提交'); return; }
     const tick = async () => {
       if (!enroll || enroll.phase !== 'pending') return;
+      const current = enroll;
       let body;
       try {
-        const httpBase = httpBaseFromServer(enroll.serverUrl);
-        const res = await relayFetch(`${httpBase}/__relay/enroll/poll`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ requestId: enroll.requestId }),
-          signal: AbortSignal.timeout(8000),
-        });
-        body = await res.json().catch(() => ({}));
-      } catch { body = null; } // 网络抖动：继续下一轮（受 deadline 兜底，有界轮询）
-      if (!enroll || enroll.phase !== 'pending') return;
+        const res = await current.post(true, { requestId: current.requestId });
+        if (res.ok) body = await res.json();
+      } catch { /* Retry transient failures until the enrollment deadline. */ }
+      if (enroll !== current || current.phase !== 'pending') return;
       const status = body?.status;
       if (status === 'pending') {
         enroll.timer = setTimeout(enrollPoll, ENROLL_POLL_MS);
         enroll.timer.unref?.();
         return;
       }
-      if (status === 'approved' && body.token?.length >= 16) {
+      if (status === 'approved' && typeof body.token === 'string' && body.token.length >= 16) {
+        const cfg = getRelayConfig();
+        if (current.onlyIfUnconfigured && (cfg.token || client?.running)) {
+          enrollSetState('error', '检测到新的本地授权，已保留当前设置 | Existing authorization preserved');
+          return;
+        }
         const serverUrl = enroll.serverUrl;
         enrollClear();
-        enroll = { phase: 'approved', serverUrl, requestId: null, detail: '已批准，正在建立隧道…', deadline: 0, timer: null };
+        const approved = { phase: 'approved', serverUrl, detail: '已批准，正在建立隧道…' };
+        enroll = approved;
         try {
           if (!saveRelayConfig) throw new Error('无法保存配置');
-          await saveRelayConfig({ url: serverUrl, token: body.token });
+          checkRelayScope(cfg, serverUrl);
+          await saveRelayConfig({ url: serverUrl, token: body.token, redactNetwork: current.onlyIfUnconfigured });
+          if (enroll !== approved) return;
           await api.startRelay();
-          enrollSetState('done', '接入成功！隧道已建立');
-        } catch (err) {
-          enrollSetState('error', `接入成功但启动失败：${err?.message ?? err}`);
+          if (enroll === approved) enrollSetState('done', '授权已保存，已启动中继连接');
+        } catch {
+          if (enroll === approved) enrollSetState('error', '申请已批准，但未能启动。请检查主机上的连接设置。');
         }
         return;
       }
@@ -259,7 +270,7 @@ export function createRelayService({
         try {
           proxy = await createProxyFn({
             port: p,
-            host: '0.0.0.0',
+            host: getLanEnabled() ? '0.0.0.0' : '127.0.0.1',
             upstream: { host: dshHost, port: dshPort },
             auth: {
               sessionKey,
@@ -285,6 +296,32 @@ export function createRelayService({
       throw lastErr ?? new Error('proxy start failed');
     },
 
+    // Rebind just the LAN listener. The control socket and the two dedicated
+    // loopback inlets are independent and must stay alive during a toggle.
+    async rebindLan(enabled) {
+      const p = await this.startProxy();
+      if (rebinding) throw new Error('LAN listener is changing');
+      const previous = p.server.address()?.address;
+      const host = enabled ? '0.0.0.0' : '127.0.0.1';
+      if (previous === host) return;
+      const listen = target => new Promise((resolve, reject) => {
+        const fail = err => { p.server.off('listening', ready); reject(err); };
+        const ready = () => { p.server.off('error', fail); resolve(); };
+        p.server.once('error', fail).once('listening', ready);
+        p.server.listen(p.port, target);
+      });
+      rebinding = true;
+      try {
+        p.server.close();
+        await listen(host);
+      } catch (err) {
+        if (!p.server.listening && previous) await listen(previous);
+        throw err;
+      } finally {
+        rebinding = false;
+      }
+    },
+
     /** 开启中继（幂等）。中继与外接隧道互斥：开中继先停隧道。 */
     async startRelay() {
       const cfg = getRelayConfig();
@@ -299,7 +336,7 @@ export function createRelayService({
         token: cfg.token,
         caFile: cfg.caFile,
         proxyPort: p.inletPort ?? p.port,
-        identity: collectIdentity(),
+        identity: collectIdentity(cfg.redactNetwork),
         onRotate: (token) => {
           // 服务端轮换密钥：持久化新密钥（start() 读 getRelayConfig 时即用新值）
           try { saveRelayConfig?.({ url: cfg.url, token }); } catch (err) { logWarn(`dsh-relay: persist rotated token failed: ${err?.message ?? err}`); }
@@ -446,12 +483,20 @@ export function createRelayService({
     },
 
     /** 客户端主动申请接入服务端（准入审批流）。 */
-    async enroll(serverUrl, code = '') {
-      return enrollStart(serverUrl, code);
+    async enroll(serverUrl, code = '', options) {
+      return enrollStart(serverUrl, code, options);
     },
     enrollCancel() { enrollClear(); },
     enrollState() {
-      return enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: 'idle', detail: '' };
+      const cfg = getRelayConfig();
+      return {
+        phase: enroll?.phase ?? 'idle',
+        detail: enroll?.detail ?? '',
+        serverUrl: enroll?.serverUrl ?? httpBaseFromServer(cfg.url),
+        configured: Boolean(cfg.token),
+        fingerprint: enroll?.phase === 'pending' ? enroll.fingerprint : null,
+        online: relayState.phase === 'ready' && Boolean(client?.running),
+      };
     },
 
     /**
@@ -522,13 +567,13 @@ export function createRelayService({
         relayUrl: relayUrl || null,
         relayQr: relayUrl ? await qrCached(relayUrl) : null,
         relayState,
-        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), caFile: cfg.caFile },
+        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), customCa: Boolean(cfg.caFile) },
         tunnelRunning: Boolean(tunnel?.running),
         tunnelUrl: tunnelUrl || null,
         tunnelQr: tunnelUrl ? await qrCached(tunnelUrl) : null,
         tunnelState: tSnap,
         tunnelConfig: { tool: tcfg.tool, binPath: tcfg.binPath, config: tcfg.config },
-        enroll: enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: 'idle', detail: '' },
+        enroll: this.enrollState(),
         // 在线机器清单（老服务端 → 空数组兜底；设置页选择器据此渲染）
         peers: peers.peers,
         self: peers.self,

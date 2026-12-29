@@ -173,7 +173,7 @@ describe('多客户端路由', () => {
 
   test('裸 IP（无 Host 头信息）落到默认客户端', async () => {
     const res = await rawExchange(
-      `GET / HTTP/1.1\r\nHost: 192.168.31.70\r\nConnection: close\r\n\r\n`, { timeoutMs: 8000 });
+      `GET / HTTP/1.1\r\nHost: 192.0.2.70\r\nConnection: close\r\n\r\n`, { timeoutMs: 8000 });
     // 默认客户端(default)没有空闲池 → 503 而不是 421，说明路由到了默认客户端
     assert.ok(res.includes('503'), res);
   });

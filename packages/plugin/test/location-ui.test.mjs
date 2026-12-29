@@ -66,7 +66,7 @@ function makeCtx({ status, peers, self }) {
 }
 
 /** 加载构建产物（它走 window.__ModuleLoader__.load）。 */
-async function loadBundle() {
+async function loadBundle(react = makeReact()) {
   const src = readFileSync(bundlePath, 'utf8');
   let exported = null;
   const fakeWindow = {
@@ -74,7 +74,7 @@ async function loadBundle() {
       load({ id, factory }) {
         const module = { exports: {} };
         const require = (name) => {
-          if (name === 'react') return makeReact();
+          if (name === 'react') return react;
           throw new Error(`unexpected require("${name}") — 构建产物引入了新的 external`);
         };
         exported = factory(require);
@@ -237,4 +237,49 @@ describe('P2 客户端半：构建产物 + slot 注册', () => {
     // 未启用 relay → entries.hasRelay=false → 面板早退返回 null
     assert.equal(renderComponent(panel.component), null, 'relay 未启用时面板不应渲染');
   });
+});
+
+test('settings bundle uses the provisioned Relay URL and displays a pending fingerprint', async () => {
+  const url = 'https://relay.example:8443';
+  const status = { mode: 'relay', lanEnabled: false, relayConfig: { url, tokenSet: false, customCa: true } };
+  const react = makeReact();
+  let first = true;
+  react.useState = initial => {
+    const value = first ? status : initial;
+    first = false;
+    return [value, () => {}];
+  };
+  const bundle = await loadBundle(react);
+  const { ctx, registrations } = makeCtx({ status, peers: [], self: null });
+  bundle.apply(ctx);
+  assert.equal(ctx.connection.isLoopback, false);
+  const settings = registrations.find(s => s.name === 'settings.section');
+  const requests = [];
+  const rpcCall = async (method, body) => { requests.push({ method, body }); return { ok: true, value: status }; };
+  const render = () => {
+    first = true;
+    const nodes = [];
+    function visit(node) {
+      if (node?.type) { nodes.push(node); node.children.flat().forEach(visit); }
+    }
+    visit(settings.component({ rpcCall, t: fakeT }));
+    return nodes;
+  };
+  const start = render();
+  const field = start.find(node => node.type === 'input' && node.props.value === url);
+  assert.equal(field.props.readOnly, true);
+  const submit = start.find(node => node.children.includes('enrollBtn'));
+  assert.equal(submit.props.disabled, false);
+  submit.props.onClick();
+  assert.deepEqual(requests[0], { method: 'relay.enroll', body: { url, code: '' } });
+  const fingerprint = '0123456789abcdef'.repeat(4);
+  status.enroll = { phase: 'pending', detail: 'waiting', fingerprint };
+  const pending = render();
+  assert.ok(pending.some(node => node.type === 'code' && node.children.includes(fingerprint)));
+  assert.ok(!pending.some(node => node.children.includes('enrollBtn')));
+  assert.ok(!pending.some(node => node.children.includes('● modeActive')));
+  assert.ok(pending.some(node => node.children.includes('enrollPending')));
+  assert.ok(!pending.some(node => node.type === 'input' && node.props.placeholder === 'enrollCodePh'));
+  assert.ok(pending.some(node => node.children.includes('cancelEnroll')));
+  assert.doesNotMatch(readFileSync(bundlePath, 'utf8'), /caFile|relayCaFile/);
 });

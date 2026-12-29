@@ -13,6 +13,7 @@ export const RELAY_ENDPOINTS = Object.freeze({
   pinSetCustom: 'pin.setCustom',
   relayReset: 'relay.reset',
   relayEnroll: 'relay.enroll',
+  relayEnrollState: 'relay.enrollState',
   relayEnrollCancel: 'relay.enroll.cancel',
   tunnelStatus: 'tunnel.status',
   tunnelDetect: 'tunnel.detect',
@@ -49,7 +50,11 @@ export function redactStatus(s) {
     relayUrl: s?.relayUrl ?? null,
     relayQr: s?.relayQr ?? null,
     relayState: s?.relayState ?? { phase: 'idle' },
-    relayConfig: s?.relayConfig ?? { url: '', tokenSet: false },
+    relayConfig: {
+      url: typeof s?.relayConfig?.url === 'string' ? s.relayConfig.url : '',
+      tokenSet: s?.relayConfig?.tokenSet === true,
+      customCa: s?.relayConfig?.customCa === true,
+    },
     // ---- 外接隧道 ----
     tunnelInletPort: Number(s?.tunnelInletPort) > 0 ? Number(s.tunnelInletPort) : null,
     tunnelRunning: s?.tunnelRunning === true,

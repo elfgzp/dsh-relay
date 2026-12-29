@@ -100,8 +100,24 @@
 3. 插件 `POST /__relay/enroll/poll {requestId}`（3s 轮询，10 分钟上限）→
    `approved`（返回 clientId + token）/ `denied` / `expired`。
 4. 插件持久化密钥后立即用正常通道建立隧道。待审批队列只存内存，重启即清，
-   客户端 poll 到 expired 会重新申请——不产生孤儿状态。
+   客户端轮询到 expired 后提示用户重新申请。
 5. 可选邀请码：管理台设置后申请必须携带（默认关闭，开放申请 + 管理员批准）。
+
+## 插件接入状态
+
+申请指纹使用服务端返回的原始 `requestId` 字符串，以 UTF-8 编码后计算 SHA-256，显示 64 个小写十六进制字符。管理台的待审批列表会显示同一指纹，可经独立可信渠道逐字核对。指纹绑定一次申请，管理员还应确认申请人及设备身份。请勿向他人发送原始申请 ID、授权密钥或 PIN。
+
+插件使用 DSH 的 `/dsh-relay` RPC 通道，由 DSH 验证身份。平台提供 Peer 或支持 `connection.admit` 时，全部管理方法仅允许 `peer.principal.kind === 'owner'`，拒绝无身份、非机主和已失效的 Peer。旧版无 Peer 的主机保留旧接口的原有校验，新状态查询及联动申请、取消均要求机主身份。下表中各方法均由客户端通过该通道调用。
+
+| 方法 | 参数 | 行为 |
+| --- | --- | --- |
+| `relay.enrollState` | `{}` | 只读接入状态 |
+| `relay.enroll` | `{url, code?, redacted: true}` | 仅对尚无授权且未在申请的设备发起接入。批准时复查授权，保护已有配置 |
+| `relay.enroll.cancel` | `{redacted: true}` | 取消本机轮询。服务端待审批申请仍会按时过期 |
+
+使用 `redacted: true` 申请时只附带主机名、系统架构和插件版本，`info.macs` 与 `info.ips` 均为空数组。批准时本机保存 `relayRedactNetwork: true`，后续 WSS 身份上报、重连或换密保留此偏好。也可在首次手动申请前在本机预设这个字段。服务端仍可见连接的来源地址。
+
+成功时返回 `{ok: true, value}`。上述 value 只含 `phase`、`detail`、`serverUrl`、`fingerprint`、`configured` 和 `online`。仅在 `pending` 时提供指纹。已有本地授权表示 `configured: true`，只有控制连接在线才表示 `online: true`。离线时不要自动重申。未传 `redacted` 的原有手动申请与取消保留原设置页行为，会返回完整设置状态。接入联动无需调用 `relay.status`。
 
 ## 安全设计
 

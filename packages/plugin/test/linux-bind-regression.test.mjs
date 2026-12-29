@@ -2,7 +2,7 @@
 //
 // 两个根因都在这里钉死：
 //
-//   RC1（代理连不上上游）：dsh web 默认绑具体网卡（如 --host 9.135.10.91），
+//   RC1（代理连不上上游）：dsh web 默认绑具体网卡（如 --host 192.0.2.15），
 //        不监听 127.0.0.1。代理若把上游写死成回环，请求一律 502
 //        （upstream unreachable: connect ECONNREFUSED 127.0.0.1:<port>）。
 //        正确行为：上游地址取自 ctx.webServer.host。
@@ -42,7 +42,7 @@ describe('RC1 proxy upstream address', () => {
     const created = [];
     const service = createRelayService({
       dshPort: upstreamPort,
-      // dsh web 绑在具体网卡上（模拟 --host 9.135.10.91）
+      // dsh web 绑在具体网卡上（模拟 --host 192.0.2.15）
       dshHost: '127.0.0.1',
       port: 14191,
       hooks: {
@@ -62,7 +62,7 @@ describe('RC1 proxy upstream address', () => {
     const created = [];
     const service = createRelayService({
       dshPort: upstreamPort,
-      dshHost: '10.0.0.7',
+      dshHost: '192.0.2.7',
       port: 14192,
       hooks: {
         createProxy: async (opts) => {
@@ -72,7 +72,7 @@ describe('RC1 proxy upstream address', () => {
       },
     });
     await service.startProxy();
-    assert.equal(created[0].upstream.host, '10.0.0.7');
+    assert.equal(created[0].upstream.host, '192.0.2.7');
     assert.equal(created[0].upstream.port, upstreamPort);
   });
 });
@@ -100,13 +100,13 @@ function makeCtx(overrides = {}) {
 }
 
 /** 造一个最小 req/res 对。 */
-function makeReqRes({ host = '9.135.10.91:10081', method = 'POST', url = '/dsh-relay/relay.status' } = {}) {
-  const chunks = [Buffer.from(JSON.stringify({ rpcId: 'r1', method: 'relay.status', payload: {} }))];
+function makeReqRes({ host = '192.0.2.15:3080', method = 'POST', url = '/dsh-relay/relay.status', payload = {} } = {}) {
+  const chunks = [Buffer.from(JSON.stringify({ rpcId: 'r1', method: url.split('/').at(-1), payload }))];
   const req = {
     method,
     url,
     headers: { host, 'content-type': 'application/json', 'content-length': String(chunks[0].length) },
-    socket: { remoteAddress: '9.135.10.91', destroyed: false },
+    socket: { remoteAddress: '192.0.2.15', destroyed: false },
     [Symbol.asyncIterator]: async function* () { yield chunks[0]; },
     on() {},
     destroy() {},
@@ -127,8 +127,8 @@ describe('RC2 rpc admission gate', () => {
   test('dsh >= 0.3.0：平台已准入并给出 Peer → 放行（非回环 Host 也放行）', async () => {
     const ctx = makeCtx();
     installRpc(ctx, { channel: '/dsh-relay', handler: async () => ({ ok: true, value: { pong: true } }), log: console });
-    const { req, res } = makeReqRes({ host: '9.135.10.91:10081' });
-    await ctx.__registered[0].handler(req, res, { id: 'peer-1' });
+    const { req, res } = makeReqRes({ host: '192.0.2.15:3080' });
+    await ctx.__registered[0].handler(req, res, { id: 'peer-1', principal: { kind: 'owner' } });
     assert.equal(res.statusCode, 200);
     assert.match(res.body, /"ok":true/);
   });
@@ -139,16 +139,16 @@ describe('RC2 rpc admission gate', () => {
       connection: {
         admit(request) {
           calls.push(request);
-          return { peer: { id: 'peer-2' } };
+          return { peer: { id: 'peer-2', principal: { kind: 'owner' } } };
         },
       },
     });
     installRpc(ctx, { channel: '/dsh-relay', handler: async () => ({ ok: true, value: { pong: true } }), log: console });
-    const { req, res } = makeReqRes({ host: '9.135.10.91:10081' });
+    const { req, res } = makeReqRes({ host: '192.0.2.15:3080' });
     await ctx.__registered[0].handler(req, res);
     assert.equal(res.statusCode, 200);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].headers.host, '9.135.10.91:10081');
+    assert.equal(calls[0].headers.host, '192.0.2.15:3080');
   });
 
   test('dsh >= 0.3.0：admit 拒绝时回 403（不再退化成仅回环判定）', async () => {
@@ -172,7 +172,7 @@ describe('RC2 rpc admission gate', () => {
       },
     });
     installRpc(ctx, { channel: '/dsh-relay', handler: async () => ({ ok: true, value: { pong: true } }), log: console });
-    const { req, res } = makeReqRes({ host: '9.135.10.91:10081' });
+    const { req, res } = makeReqRes({ host: '192.0.2.15:3080' });
     await ctx.__registered[0].handler(req, res);
     assert.equal(res.statusCode, 200);
     assert.equal(seen.length, 1);
@@ -189,8 +189,49 @@ describe('RC2 rpc admission gate', () => {
   test('最老版本（无 connection API）：非回环 Host 仍被拒（回环兜底语义不变）', async () => {
     const ctx = makeCtx();
     installRpc(ctx, { channel: '/dsh-relay', handler: async () => ({ ok: true, value: {} }), log: console });
-    const { req, res } = makeReqRes({ host: '9.135.10.91:10081' });
+    const { req, res } = makeReqRes({ host: '192.0.2.15:3080' });
     await ctx.__registered[0].handler(req, res);
     assert.equal(res.statusCode, 403);
+  });
+});
+
+describe('Relay management requires an authenticated owner when DSH provides peers', () => {
+  const owner = { principal: { kind: 'owner' } };
+  const guest = { principal: { kind: 'guest' } };
+  const managed = [
+    ['relay.enrollState', {}],
+    ['relay.enroll', { redacted: true }],
+    ['relay.enroll.cancel', { redacted: true }],
+  ];
+  const endpoints = [
+    ...managed, ['relay.status', {}], ['relay.setConfig', {}], ['lan.setEnabled', {}],
+    ['relay.enroll', {}], ['relay.enroll.cancel', {}], ['relay.reset', {}], ['tunnel.start', {}],
+  ];
+  async function check(connection, peer, requests, expected) {
+    const ctx = makeCtx({ connection });
+    let handled = 0;
+    installRpc(ctx, { channel: '/dsh-relay', handler: async () => { handled++; return { ok: true }; } });
+    for (const [method, payload] of requests) {
+      const { req, res } = makeReqRes({ host: 'localhost', url: '/dsh-relay/' + method, payload });
+      req.socket.remoteAddress = '127.0.0.1';
+      await ctx.__registered[0].handler(req, res, peer);
+      assert.equal(res.statusCode, expected, method);
+    }
+    assert.equal(handled, expected === 200 ? requests.length : 0);
+  }
+  test('owner accepted from DSH route and admission API', async () => {
+    await check(undefined, owner, endpoints, 200);
+    await check({ admit: () => ({ peer: owner }) }, undefined, endpoints, 200);
+  });
+  test('non-owners, incomplete principals and inactive peers cannot trigger any handler', async () => {
+    for (const peer of [guest, {}, null, { ...owner, signal: AbortSignal.abort() }]) {
+      await check({ admit: () => ({ peer: owner }) }, peer, endpoints, 403);
+      await check({ admit: () => ({ peer }) }, undefined, endpoints, 403);
+    }
+    await check({ admit: () => ({}) }, undefined, endpoints, 403);
+  });
+  test('legacy loopback and rejection-only APIs cannot authorize assisted enrollment', async () => {
+    await check(undefined, undefined, managed, 403);
+    await check({ requestRejection: () => undefined }, undefined, managed, 403);
   });
 });

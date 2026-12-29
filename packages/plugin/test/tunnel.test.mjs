@@ -21,11 +21,11 @@ describe('frp parseServerAddr', () => {
   });
   test('host:port', () => {
     assert.deepEqual(parseServerAddr('frps.example.com:7100'), { host: 'frps.example.com', port: 7100 });
-    assert.deepEqual(parseServerAddr('1.2.3.4:7000'), { host: '1.2.3.4', port: 7000 });
+    assert.deepEqual(parseServerAddr('192.0.2.4:7000'), { host: '192.0.2.4', port: 7000 });
   });
   test('容忍误粘贴的 http(s):// 前缀与尾部斜杠', () => {
     assert.deepEqual(parseServerAddr('http://frps.example.com:7000/'), { host: 'frps.example.com', port: 7000 });
-    assert.deepEqual(parseServerAddr('https://1.2.3.4'), { host: '1.2.3.4', port: 7000 });
+    assert.deepEqual(parseServerAddr('https://192.0.2.4'), { host: '192.0.2.4', port: 7000 });
   });
   test('IPv6 [::1]:7000', () => {
     assert.deepEqual(parseServerAddr('[::1]:7000'), { host: '::1', port: 7000 });
@@ -40,11 +40,11 @@ describe('frp parseServerAddr', () => {
 // ---------- frp 配置生成 ----------
 
 describe('frp buildFrpcToml', () => {
-  const base = { config: { serverAddr: '1.2.3.4:7000', token: 'secret-token' }, localPort: 3083, adminPort: 17400, logFile: '/tmp/frpc.log' };
+  const base = { config: { serverAddr: '192.0.2.4:7000', token: 'secret-token' }, localPort: 3083, adminPort: 17400, logFile: '/tmp/frpc.log' };
 
   test('默认字段齐全，localPort 指向注入端口', () => {
     const t = buildFrpcToml({ ...base, config: { ...base.config, remotePort: 63082 } });
-    assert.match(t, /serverAddr = "1\.2\.3\.4"/);
+    assert.match(t, /serverAddr = "192\.0\.2\.4"/);
     assert.match(t, /serverPort = 7000/);
     assert.match(t, /auth\.token = "secret-token"/);
     assert.match(t, /loginFailExit = false/);
@@ -62,8 +62,8 @@ describe('frp buildFrpcToml', () => {
   });
 
   test('旧版分开填的 serverPort 并入地址（地址不含端口时）', () => {
-    const t = buildFrpcToml({ ...base, config: { serverAddr: '1.2.3.4', serverPort: 7100, token: 'x-token-1' } });
-    assert.match(t, /serverAddr = "1\.2\.3\.4"/);
+    const t = buildFrpcToml({ ...base, config: { serverAddr: '192.0.2.4', serverPort: 7100, token: 'x-token-1' } });
+    assert.match(t, /serverAddr = "192\.0\.2\.4"/);
     assert.match(t, /serverPort = 7100/);
   });
 
@@ -83,13 +83,13 @@ describe('frp buildFrpcToml', () => {
 
 describe('frp derivePublicUrl / publicUrlFromAdminStatus', () => {
   test('tcp → http://host:remotePort', () => {
-    assert.equal(derivePublicUrl({ serverAddr: '1.2.3.4:7000', remotePort: 63082 }), 'http://1.2.3.4:63082');
+    assert.equal(derivePublicUrl({ serverAddr: '192.0.2.4:7000', remotePort: 63082 }), 'http://192.0.2.4:63082');
   });
   test('remotePort 留空 → 空（由 admin API 发现补全）', () => {
-    assert.equal(derivePublicUrl({ serverAddr: '1.2.3.4:7000' }), '');
+    assert.equal(derivePublicUrl({ serverAddr: '192.0.2.4:7000' }), '');
   });
   test('legacy serverPort 合并', () => {
-    assert.equal(derivePublicUrl({ serverAddr: '1.2.3.4', serverPort: 7000, remotePort: 63082 }), 'http://1.2.3.4:63082');
+    assert.equal(derivePublicUrl({ serverAddr: '192.0.2.4', serverPort: 7000, remotePort: 63082 }), 'http://192.0.2.4:63082');
   });
   test('admin 状态：running + remote_addr → 公网 URL', () => {
     const st = { proxies: [{ name: 'dsh-relay', status: 'running', remote_addr: '0.0.0.0:63999' }] };
@@ -154,7 +154,7 @@ describe('frp validateFrp', () => {
       return c;
     };
     const r = await validateFrp({
-      bin: '/fake/frpc', config: { serverAddr: '1.2.3.4:7000', token: 'bad-token-1' },
+      bin: '/fake/frpc', config: { serverAddr: '192.0.2.4:7000', token: 'bad-token-1' },
       localPort: 3083, dir: DIR, adminPort: 17401, spawnImpl,
     });
     assert.equal(r.ok, false);
@@ -165,7 +165,7 @@ describe('frp validateFrp', () => {
   test('配置非法（缺 token）→ 直接失败，不 spawn', async () => {
     const spawned = [];
     const r = await validateFrp({
-      bin: '/fake/frpc', config: { serverAddr: '1.2.3.4:7000' },
+      bin: '/fake/frpc', config: { serverAddr: '192.0.2.4:7000' },
       localPort: 3083, dir: DIR, adminPort: 17401, spawnImpl: () => { spawned.push(1); return fakeChild(); },
     });
     assert.equal(r.ok, false);
@@ -182,7 +182,7 @@ describe('frp validateFrp', () => {
       return c;
     };
     const r = await validateFrp({
-      bin: '/fake/frpc', config: { serverAddr: '1.2.3.4:7000', token: 'tok-123456' },
+      bin: '/fake/frpc', config: { serverAddr: '192.0.2.4:7000', token: 'tok-123456' },
       localPort: 3083, dir: DIR, adminPort: 17401, spawnImpl,
     });
     assert.equal(r.ok, false);
@@ -199,7 +199,7 @@ describe('frp validateFrp', () => {
     };
     const fetchImpl = async () => null;
     await validateFrp({
-      bin: '/fake/frpc', config: { serverAddr: '1.2.3.4:7000', token: 'tok-123456' },
+      bin: '/fake/frpc', config: { serverAddr: '192.0.2.4:7000', token: 'tok-123456' },
       localPort: 3083, dir: DIR, adminPort: 17401, spawnImpl, fetchImpl,
     });
     const probe = readFileSync(join(DIR, 'frpc-probe.toml'), 'utf8');
@@ -310,7 +310,7 @@ describe('TunnelManager', () => {
     const { bin } = fakeBinDir();
     const spawned = [];
     const m = makeManager({ spawnImpl: makeSpawnMock(spawned) });
-    await m.start({ tool: 'frp', config: { binPath: bin, serverAddr: '1.2.3.4:7000' } });
+    await m.start({ tool: 'frp', config: { binPath: bin, serverAddr: '192.0.2.4:7000' } });
     assert.equal(m.snapshot().phase, 'error');
     assert.match(m.snapshot().detail, /token/);
     assert.equal(spawned.length, 0);
@@ -327,7 +327,7 @@ describe('TunnelManager', () => {
       return makeSpawnMock(spawned, { exitCode: null })(b, args);
     };
     const m = makeManager({ spawnImpl });
-    const s = await m.start({ tool: 'frp', config: { binPath: bin, serverAddr: '1.2.3.4:7000', token: 'tok-123456', remotePort: 63082 } });
+    const s = await m.start({ tool: 'frp', config: { binPath: bin, serverAddr: '192.0.2.4:7000', token: 'tok-123456', remotePort: 63082 } });
     assert.equal(s.phase, 'running');
     assert.equal(calls[0][1][0], 'verify', 'frp 必须先 verify 再 spawn');
     assert.equal(spawned.length, 1);
@@ -450,10 +450,10 @@ describe('TunnelManager', () => {
       return { ok: true, json: async () => ({ proxies: [{ name: 'dsh-relay', status: 'running', remote_addr: '0.0.0.0:63999' }] }) };
     };
     const m = makeManager({ spawnImpl: makeSpawnMock(spawned, { exitCode: null }), fetchImpl });
-    await m.start({ tool: 'frp', config: { binPath: bin, serverAddr: '1.2.3.4:7000', token: 'tok-123456' } });
+    await m.start({ tool: 'frp', config: { binPath: bin, serverAddr: '192.0.2.4:7000', token: 'tok-123456' } });
     assert.equal(m.snapshot().publicUrl, '');
     await new Promise((r) => setTimeout(r, 3300)); // 等 URL_POLL_MS 第一轮
-    assert.equal(m.snapshot().publicUrl, 'http://1.2.3.4:63999');
+    assert.equal(m.snapshot().publicUrl, 'http://192.0.2.4:63999');
     const n = fetchCalls;
     await new Promise((r) => setTimeout(r, 3300));
     assert.equal(fetchCalls, n, '拿到地址后必须停止轮询（有界）');

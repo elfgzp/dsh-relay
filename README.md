@@ -11,6 +11,8 @@ relay server, or an frp server you already have. No inbound ports are opened on 
 computer, connections recover on their own after network switches and reboots, and the
 man in the middle is you — not a tunnel cloud.
 
+[Enrollment and scoped CA test report (Chinese)](docs/relay-enrollment-check.md)
+
 ## How it works
 
 ```

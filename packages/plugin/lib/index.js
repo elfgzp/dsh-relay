@@ -6806,7 +6806,7 @@ var require_websocket = __commonJS({
     var http = __require("http");
     var net3 = __require("net");
     var tls = __require("tls");
-    var { randomBytes: randomBytes2, createHash: createHash2 } = __require("crypto");
+    var { randomBytes: randomBytes2, createHash: createHash3 } = __require("crypto");
     var { Duplex, Readable } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -7487,7 +7487,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash2("sha1").update(key + GUID).digest("base64");
+        const digest = createHash3("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -7856,7 +7856,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter = __require("events");
     var http = __require("http");
     var { Duplex } = __require("stream");
-    var { createHash: createHash2 } = __require("crypto");
+    var { createHash: createHash3 } = __require("crypto");
     var extension2 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -8163,7 +8163,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash2("sha1").update(key + GUID).digest("base64");
+        const digest = createHash3("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -8262,6 +8262,63 @@ import { networkInterfaces, hostname as osHostname, platform as osPlatform, arch
 import { readFileSync as readFileSync2, rmSync as rmSync2, mkdirSync as mkdirSync4, writeFileSync as writeFileSync3, existsSync as existsSync3 } from "node:fs";
 import { join as join5, dirname } from "node:path";
 import { homedir as homedir3 } from "node:os";
+import { createHash as createHash2 } from "node:crypto";
+
+// src/enrollment.mjs
+import { request as httpsRequest } from "node:https";
+import { readFileSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { X509Certificate } from "node:crypto";
+function readRelayCa(file) {
+  if (!file) return void 0;
+  try {
+    const st = statSync(file);
+    if (!isAbsolute(file) || !st.isFile() || st.size > 1024 * 1024) throw Error();
+    const text = readFileSync(file, "utf8");
+    const certs = /-----BEGIN CERTIFICATE-----[\sa-zA-Z0-9+/=]+-----END CERTIFICATE-----/g;
+    const matches = text.match(certs);
+    if (!matches?.length || text.replace(certs, "").trim()) throw Error();
+    for (const cert of matches) new X509Certificate(cert);
+    return text;
+  } catch {
+    throw new Error("\u8BF7\u5728\u4E3B\u673A\u4E0A\u68C0\u67E5 Relay CA \u6587\u4EF6 | Check the Relay CA file on the host");
+  }
+}
+function enrollmentTransport(base, caFile, fetchImpl) {
+  const ca = readRelayCa(caFile);
+  return (poll, payload) => {
+    const url = base + (poll ? "/__relay/enroll/poll" : "/__relay/enroll");
+    const opts = {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      signal: AbortSignal.timeout(poll ? 8e3 : 1e4)
+    };
+    const body = JSON.stringify(payload);
+    if (!ca) return fetchImpl(url, { ...opts, body, redirect: "error" });
+    return new Promise((resolve, reject) => {
+      const req = httpsRequest(url, { ...opts, ca, rejectUnauthorized: true, agent: false }, (res) => {
+        let size = 0;
+        const chunks = [];
+        res.on("error", reject);
+        res.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > 128 * 1024) return res.destroy(new Error("Relay response too large"));
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          const status = res.statusCode;
+          resolve({
+            status,
+            ok: status >= 200 && status < 300,
+            json: async () => JSON.parse(Buffer.concat(chunks).toString("utf8"))
+          });
+        });
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  };
+}
 
 // src/proxy.mjs
 import { createServer } from "node:http";
@@ -8875,7 +8932,6 @@ var wrapper_default = import_websocket.default;
 // src/relay.mjs
 import net from "node:net";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 var POOL_SIZE = 8;
 var PING_INTERVAL_MS = 15e3;
 var PONG_TIMEOUT_MS = 2e4;
@@ -8918,6 +8974,13 @@ function httpBaseFromServer(input) {
   const base = normalizeServerUrl(input);
   return base ? base.replace(/^ws/, "http") : "";
 }
+function checkRelayScope(config, destination) {
+  if (!config.caFile) return;
+  const base = httpBaseFromServer(config.url);
+  if (!base.startsWith("https://") || httpBaseFromServer(destination) !== base) {
+    throw new Error("\u4E13\u7528 CA \u4EC5\u9002\u7528\u4E8E\u4E3B\u673A\u9884\u8BBE\u7684 Relay \u5730\u5740 | CA is restricted to the configured HTTPS relay");
+  }
+}
 function backoffMs(attempt, cap) {
   const raw = Math.min(1e3 * 2 ** Math.max(0, attempt - 1), cap);
   const jitter = 0.8 + randomBytes(1)[0] / 255 * 0.4;
@@ -8925,15 +8988,6 @@ function backoffMs(attempt, cap) {
 }
 function tokenEqualStr(a, b) {
   return a === b;
-}
-function readCaBundle(caFile) {
-  const path = String(caFile ?? "").trim();
-  if (!path) return void 0;
-  try {
-    return readFileSync(path);
-  } catch {
-    return void 0;
-  }
 }
 var RelayClient = class {
   constructor({ serverUrl, token, proxyPort: proxyPort2, onChange = () => {
@@ -8947,7 +9001,8 @@ var RelayClient = class {
     this.identity = identity;
     this.onRotate = onRotate;
     this.onRevoked = onRevoked;
-    this.wsOptions = { ca: readCaBundle(caFile) };
+    if (caFile && !this.base.startsWith("wss://")) throw new Error("Relay CA requires WSS");
+    this.wsOptions = { ca: readRelayCa(caFile) };
     this.WS = hooks.WebSocket ?? wrapper_default;
     this.connectTcp = hooks.connectTcp ?? ((port, cb) => {
       const s = net.connect(port, "127.0.0.1", () => cb(null, s));
@@ -9034,7 +9089,7 @@ var RelayClient = class {
     if (this.stopped) return;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { "x-relay-token": this.token }, ...this.wsOptions.ca ? { ca: this.wsOptions.ca } : {} });
+      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { "x-relay-token": this.token }, ...this.wsOptions.ca ? { ca: this.wsOptions.ca, rejectUnauthorized: true } : {} });
     } catch (err) {
       this._ctlFail(err);
       return;
@@ -9208,7 +9263,7 @@ var RelayClient = class {
     this.dataInflight++;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/data`, { headers: { "x-relay-token": this.token }, ...this.wsOptions.ca ? { ca: this.wsOptions.ca } : {} });
+      ws = new this.WS(`${this.base}/__relay/data`, { headers: { "x-relay-token": this.token }, ...this.wsOptions.ca ? { ca: this.wsOptions.ca, rejectUnauthorized: true } : {} });
     } catch {
       this.dataInflight--;
       this.dataAttempt++;
@@ -9332,7 +9387,7 @@ import { join as join3 } from "node:path";
 // src/tunnels/resolve-bin.mjs
 import { existsSync, accessSync, constants as fsConstants } from "node:fs";
 import net2 from "node:net";
-import { delimiter, isAbsolute, join, resolve as resolvePath } from "node:path";
+import { delimiter, isAbsolute as isAbsolute2, join, resolve as resolvePath } from "node:path";
 import { homedir, platform } from "node:os";
 function isExecutable(p) {
   try {
@@ -9357,7 +9412,7 @@ function resolveBin(name2, override = "") {
   ];
   for (const dir of dirs) {
     for (const n of exeNames) {
-      const p = isAbsolute(n) ? n : join(dir, n);
+      const p = isAbsolute2(n) ? n : join(dir, n);
       if (existsSync(p) && isExecutable(p)) return { bin: p };
     }
   }
@@ -9381,7 +9436,7 @@ function freeLoopbackPort() {
 
 // src/tunnels/frp-install.mjs
 import { spawn } from "node:child_process";
-import { mkdirSync, existsSync as existsSync2, rmSync, chmodSync, copyFileSync, renameSync, statSync, readdirSync } from "node:fs";
+import { mkdirSync, existsSync as existsSync2, rmSync, chmodSync, copyFileSync, renameSync, statSync as statSync2, readdirSync } from "node:fs";
 import { join as join2 } from "node:path";
 import { homedir as homedir2, platform as platform2, arch, tmpdir } from "node:os";
 var FRP_VERSION = "0.61.2";
@@ -9458,7 +9513,7 @@ async function downloadTo({ url, dest, spawnImpl, fetchImpl, onStderr }) {
     onStderr,
     ...spawnImpl ? { spawn: spawnImpl } : {}
   });
-  if (r.ok && existsSync2(dest) && statSync(dest).size >= MIN_ARCHIVE_BYTES) return { via: "curl" };
+  if (r.ok && existsSync2(dest) && statSync2(dest).size >= MIN_ARCHIVE_BYTES) return { via: "curl" };
   const fetchFn = fetchImpl ?? globalThis.fetch;
   const res = await fetchFn(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`\u4E0B\u8F7D\u5931\u8D25\uFF1AHTTP ${res.status} | download failed: HTTP ${res.status}`);
@@ -9498,9 +9553,9 @@ async function downloadFrpc({ home, log = () => {
     for (const name2 of readdirSync(work)) {
       const dir = join2(work, name2);
       try {
-        if (!statSync(dir).isDirectory()) continue;
+        if (!statSync2(dir).isDirectory()) continue;
         const cand = join2(dir, exe);
-        if (existsSync2(cand) && statSync(cand).size >= MIN_FRPC_BYTES) {
+        if (existsSync2(cand) && statSync2(cand).size >= MIN_FRPC_BYTES) {
           found = cand;
           break;
         }
@@ -10204,6 +10259,7 @@ function createRelayService({
   const relayFetch = getRelayFetch ?? fetch;
   const qr = hooks.qrDataUrl ?? qrDataUrl;
   let proxy = null;
+  let rebinding = false;
   let client = null;
   let tunnel = null;
   let relayState = { phase: "idle", detail: "", attempts: 0, nextRetryAt: null, server: null };
@@ -10246,10 +10302,11 @@ function createRelayService({
   const ENROLL_POLL_MS = 3e3;
   const ENROLL_TIMEOUT_MS = 10 * 6e4;
   let enroll = null;
-  function collectIdentity() {
+  function collectIdentity(redactNetwork = false) {
     const macs = [];
     const ips = [];
-    for (const addrs of Object.values(networkInterfaces())) {
+    const interfaces = redactNetwork ? [] : Object.values(networkInterfaces());
+    for (const addrs of interfaces) {
       for (const addr of addrs ?? []) {
         if (addr.mac && addr.mac !== "00:00:00:00:00:00" && !macs.includes(addr.mac)) macs.push(addr.mac);
         if (addr.family === "IPv4" && !addr.internal && !ips.includes(addr.address)) ips.push(addr.address);
@@ -10273,30 +10330,34 @@ function createRelayService({
     if (enroll?.timer) clearTimeout(enroll.timer);
     enroll = null;
   }
-  async function enrollStart(serverUrl, code = "") {
+  async function enrollStart(serverUrl, code = "", { onlyIfUnconfigured = false } = {}) {
     const httpBase = httpBaseFromServer(serverUrl);
     if (!httpBase) throw new Error("\u670D\u52A1\u7AEF\u5730\u5740\u65E0\u6548 | invalid server address");
+    const cfg = getRelayConfig();
+    if (onlyIfUnconfigured && (cfg.token || client?.running || ["submitting", "pending", "approved"].includes(enroll?.phase))) {
+      throw new Error("\u5DF2\u6709\u6388\u6743\u6216\u6B63\u5728\u7533\u8BF7\uFF0C\u8BF7\u5728 DSH Relay \u8BBE\u7F6E\u4E2D\u67E5\u770B | Relay configured or enrollment in progress");
+    }
+    checkRelayScope(cfg, httpBase);
+    const post = enrollmentTransport(httpBase, cfg.caFile, relayFetch);
     enrollClear();
-    enroll = { phase: "submitting", serverUrl, requestId: null, detail: "\u6B63\u5728\u63D0\u4EA4\u7533\u8BF7\u2026", deadline: 0, timer: null };
+    const current = { phase: "submitting", serverUrl: httpBase, detail: "\u6B63\u5728\u63D0\u4EA4\u7533\u8BF7\u2026", post, onlyIfUnconfigured };
+    enroll = current;
     let res;
     try {
-      res = await relayFetch(`${httpBase}/__relay/enroll`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, info: collectIdentity() }),
-        signal: AbortSignal.timeout(1e4)
-      });
-    } catch (err) {
-      enrollSetState("error", `\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u7AEF\uFF1A${err?.cause?.message ?? err?.message ?? err}`);
+      res = await post(false, { code, info: collectIdentity(onlyIfUnconfigured || cfg.redactNetwork) });
+    } catch {
+      if (enroll === current) enrollSetState("error", "\u8FDE\u63A5\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u5668\u5730\u5740\u548C\u8BC1\u4E66 | Check the relay URL and certificate");
       return;
     }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) {
+    const body = await res.json().catch(() => null);
+    if (enroll !== current) return;
+    if (!res.ok || !body?.ok || typeof body.requestId !== "string" || !body.requestId) {
       const msgs = { "bad-code": "\u9080\u8BF7\u7801\u9519\u8BEF", "rate-limited": "\u5C1D\u8BD5\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5", "pending-full": "\u670D\u52A1\u7AEF\u5F85\u5BA1\u6279\u961F\u5217\u5DF2\u6EE1", "bad-identity": "\u7533\u8BF7\u88AB\u62D2\u7EDD" };
-      enrollSetState("error", msgs[body.error] ?? `\u7533\u8BF7\u5931\u8D25\uFF08${res.status}\uFF09`);
+      enrollSetState("error", msgs[body?.error] ?? `\u7533\u8BF7\u5931\u8D25\uFF08${res.status}\uFF09`);
       return;
     }
     enroll.requestId = body.requestId;
+    enroll.fingerprint = createHash2("sha256").update(body.requestId, "utf8").digest("hex");
     enroll.deadline = Date.now() + ENROLL_TIMEOUT_MS;
     enrollSetState("pending", "\u7533\u8BF7\u5DF2\u63D0\u4EA4\uFF0C\u7B49\u5F85\u7BA1\u7406\u5458\u5728\u670D\u52A1\u7AEF\u7BA1\u7406\u53F0\u6279\u51C6\u2026\uFF0810 \u5206\u949F\u5185\u6709\u6548\uFF09");
     enrollPoll();
@@ -10309,37 +10370,39 @@ function createRelayService({
     }
     const tick = async () => {
       if (!enroll || enroll.phase !== "pending") return;
+      const current = enroll;
       let body;
       try {
-        const httpBase = httpBaseFromServer(enroll.serverUrl);
-        const res = await relayFetch(`${httpBase}/__relay/enroll/poll`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ requestId: enroll.requestId }),
-          signal: AbortSignal.timeout(8e3)
-        });
-        body = await res.json().catch(() => ({}));
+        const res = await current.post(true, { requestId: current.requestId });
+        if (res.ok) body = await res.json();
       } catch {
-        body = null;
       }
-      if (!enroll || enroll.phase !== "pending") return;
+      if (enroll !== current || current.phase !== "pending") return;
       const status = body?.status;
       if (status === "pending") {
         enroll.timer = setTimeout(enrollPoll, ENROLL_POLL_MS);
         enroll.timer.unref?.();
         return;
       }
-      if (status === "approved" && body.token?.length >= 16) {
+      if (status === "approved" && typeof body.token === "string" && body.token.length >= 16) {
+        const cfg = getRelayConfig();
+        if (current.onlyIfUnconfigured && (cfg.token || client?.running)) {
+          enrollSetState("error", "\u68C0\u6D4B\u5230\u65B0\u7684\u672C\u5730\u6388\u6743\uFF0C\u5DF2\u4FDD\u7559\u5F53\u524D\u8BBE\u7F6E | Existing authorization preserved");
+          return;
+        }
         const serverUrl = enroll.serverUrl;
         enrollClear();
-        enroll = { phase: "approved", serverUrl, requestId: null, detail: "\u5DF2\u6279\u51C6\uFF0C\u6B63\u5728\u5EFA\u7ACB\u96A7\u9053\u2026", deadline: 0, timer: null };
+        const approved = { phase: "approved", serverUrl, detail: "\u5DF2\u6279\u51C6\uFF0C\u6B63\u5728\u5EFA\u7ACB\u96A7\u9053\u2026" };
+        enroll = approved;
         try {
           if (!saveRelayConfig) throw new Error("\u65E0\u6CD5\u4FDD\u5B58\u914D\u7F6E");
-          await saveRelayConfig({ url: serverUrl, token: body.token });
+          checkRelayScope(cfg, serverUrl);
+          await saveRelayConfig({ url: serverUrl, token: body.token, redactNetwork: current.onlyIfUnconfigured });
+          if (enroll !== approved) return;
           await api.startRelay();
-          enrollSetState("done", "\u63A5\u5165\u6210\u529F\uFF01\u96A7\u9053\u5DF2\u5EFA\u7ACB");
-        } catch (err) {
-          enrollSetState("error", `\u63A5\u5165\u6210\u529F\u4F46\u542F\u52A8\u5931\u8D25\uFF1A${err?.message ?? err}`);
+          if (enroll === approved) enrollSetState("done", "\u6388\u6743\u5DF2\u4FDD\u5B58\uFF0C\u5DF2\u542F\u52A8\u4E2D\u7EE7\u8FDE\u63A5");
+        } catch {
+          if (enroll === approved) enrollSetState("error", "\u7533\u8BF7\u5DF2\u6279\u51C6\uFF0C\u4F46\u672A\u80FD\u542F\u52A8\u3002\u8BF7\u68C0\u67E5\u4E3B\u673A\u4E0A\u7684\u8FDE\u63A5\u8BBE\u7F6E\u3002");
         }
         return;
       }
@@ -10366,7 +10429,7 @@ function createRelayService({
         try {
           proxy = await createProxyFn({
             port: p,
-            host: "0.0.0.0",
+            host: getLanEnabled() ? "0.0.0.0" : "127.0.0.1",
             upstream: { host: dshHost, port: dshPort },
             auth: {
               sessionKey,
@@ -10393,6 +10456,37 @@ function createRelayService({
       }
       throw lastErr ?? new Error("proxy start failed");
     },
+    // Rebind just the LAN listener. The control socket and the two dedicated
+    // loopback inlets are independent and must stay alive during a toggle.
+    async rebindLan(enabled) {
+      const p = await this.startProxy();
+      if (rebinding) throw new Error("LAN listener is changing");
+      const previous = p.server.address()?.address;
+      const host = enabled ? "0.0.0.0" : "127.0.0.1";
+      if (previous === host) return;
+      const listen = (target) => new Promise((resolve, reject) => {
+        const fail2 = (err) => {
+          p.server.off("listening", ready);
+          reject(err);
+        };
+        const ready = () => {
+          p.server.off("error", fail2);
+          resolve();
+        };
+        p.server.once("error", fail2).once("listening", ready);
+        p.server.listen(p.port, target);
+      });
+      rebinding = true;
+      try {
+        p.server.close();
+        await listen(host);
+      } catch (err) {
+        if (!p.server.listening && previous) await listen(previous);
+        throw err;
+      } finally {
+        rebinding = false;
+      }
+    },
     /** 开启中继（幂等）。中继与外接隧道互斥：开中继先停隧道。 */
     async startRelay() {
       const cfg = getRelayConfig();
@@ -10410,7 +10504,7 @@ function createRelayService({
         token: cfg.token,
         caFile: cfg.caFile,
         proxyPort: p.inletPort ?? p.port,
-        identity: collectIdentity(),
+        identity: collectIdentity(cfg.redactNetwork),
         onRotate: (token) => {
           try {
             saveRelayConfig?.({ url: cfg.url, token });
@@ -10559,14 +10653,22 @@ function createRelayService({
       return { installed: !r.already, binPath: r.bin };
     },
     /** 客户端主动申请接入服务端（准入审批流）。 */
-    async enroll(serverUrl, code = "") {
-      return enrollStart(serverUrl, code);
+    async enroll(serverUrl, code = "", options) {
+      return enrollStart(serverUrl, code, options);
     },
     enrollCancel() {
       enrollClear();
     },
     enrollState() {
-      return enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: "idle", detail: "" };
+      const cfg = getRelayConfig();
+      return {
+        phase: enroll?.phase ?? "idle",
+        detail: enroll?.detail ?? "",
+        serverUrl: enroll?.serverUrl ?? httpBaseFromServer(cfg.url),
+        configured: Boolean(cfg.token),
+        fingerprint: enroll?.phase === "pending" ? enroll.fingerprint : null,
+        online: relayState.phase === "ready" && Boolean(client?.running)
+      };
     },
     /**
      * 在线机器清单（服务端 peers 帧的快照）。
@@ -10635,13 +10737,13 @@ function createRelayService({
         relayUrl: relayUrl2 || null,
         relayQr: relayUrl2 ? await qrCached(relayUrl2) : null,
         relayState,
-        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), caFile: cfg.caFile },
+        relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), customCa: Boolean(cfg.caFile) },
         tunnelRunning: Boolean(tunnel?.running),
         tunnelUrl: tunnelUrl || null,
         tunnelQr: tunnelUrl ? await qrCached(tunnelUrl) : null,
         tunnelState: tSnap,
         tunnelConfig: { tool: tcfg.tool, binPath: tcfg.binPath, config: tcfg.config },
-        enroll: enroll ? { phase: enroll.phase, detail: enroll.detail, serverUrl: enroll.serverUrl } : { phase: "idle", detail: "" },
+        enroll: this.enrollState(),
         // 在线机器清单（老服务端 → 空数组兜底；设置页选择器据此渲染）
         peers: peers.peers,
         self: peers.self
@@ -10665,7 +10767,7 @@ function createRelayService({
 }
 
 // src/rpc.mjs
-var LOOPBACK = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "::1"]);
+var LOOPBACK = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]"]);
 var BODY_MAX = 8 * 1024 * 1024;
 var SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/;
 function fail(message) {
@@ -10679,7 +10781,8 @@ function endpointFromPath(channel, pathname) {
 }
 function trustedLoopback(req) {
   const host = String(req.headers?.host ?? "");
-  if (!LOOPBACK.has(host.split(":")[0])) return false;
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket?.remoteAddress)) return false;
+  if (!LOOPBACK.has(host.replace(/:\d+$/, ""))) return false;
   if (req.headers["sec-fetch-site"] === "cross-site") return false;
   const origin = req.headers.origin;
   if (origin === void 0) return true;
@@ -10696,36 +10799,35 @@ function installRpc(ctx, { channel, handler, log = console }) {
     return () => {
     };
   }
-  function authorize(req, peer) {
+  function isOwner(peer) {
+    return peer?.principal?.kind === "owner" && !peer.signal?.aborted;
+  }
+  async function authorize(req, peer) {
+    if (peer !== void 0) return isOwner(peer) ? { peer } : { rejection: 403 };
     const connection = ctx?.connection;
-    if (peer !== void 0) return void 0;
-    if (typeof connection?.admit === "function") {
-      try {
-        const admission = connection.admit({
+    try {
+      if (typeof connection?.admit === "function") {
+        const admission = await connection.admit({
           headers: req.headers,
           method: req.method,
           url: req.url,
           socket: req.socket
         });
-        if (admission && typeof admission === "object" && !("rejection" in admission)) return void 0;
-        const status = Number(admission?.rejection ?? 403);
-        return status === 401 || status === 403 || status === 503 ? status : 403;
-      } catch {
-        return 403;
+        if (admission?.rejection !== void 0) {
+          const status = Number(admission.rejection);
+          return { rejection: [401, 403, 503].includes(status) ? status : 403 };
+        }
+        return isOwner(admission?.peer) ? { peer: admission.peer } : { rejection: 403 };
       }
-    }
-    if (typeof connection?.requestRejection === "function") {
-      try {
-        const rejection = connection.requestRejection(req);
-        return rejection === void 0 ? void 0 : rejection;
-      } catch {
-        return 403;
+      if (typeof connection?.requestRejection === "function") {
+        return { rejection: await connection.requestRejection(req) };
       }
+      return trustedLoopback(req) ? {} : { rejection: 403 };
+    } catch {
+      return { rejection: 403 };
     }
-    if (!trustedLoopback(req)) return 403;
-    return void 0;
   }
-  async function bridge(req, res) {
+  async function bridge(req, res, peer) {
     const abort = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) abort.abort();
@@ -10748,7 +10850,6 @@ function installRpc(ctx, { channel, handler, log = console }) {
       chunks.push(chunk);
     }
     let result;
-    const url = `http://${req.headers.host ?? "127.0.0.1"}${req.url}`;
     try {
       const mediaType = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
       const endpoint = endpointFromPath(channel, new URL(req.url, "http://x").pathname);
@@ -10765,6 +10866,11 @@ function installRpc(ctx, { channel, handler, log = console }) {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
       } catch {
         res.writeHead(400).end("body is not JSON");
+        return;
+      }
+      const ownerRequired = endpoint === "relay.enrollState" || body?.payload?.redacted === true && ["relay.enroll", "relay.enroll.cancel"].includes(endpoint);
+      if ((peer !== void 0 || ownerRequired) && !isOwner(peer)) {
+        res.writeHead(403).end("forbidden");
         return;
       }
       const rpcId = typeof body?.rpcId === "string" ? body.rpcId : "invalid-request";
@@ -10793,13 +10899,13 @@ function installRpc(ctx, { channel, handler, log = console }) {
     kind: "prefix",
     path: channel,
     handler: async (req, res, peer) => {
-      const rejection = authorize(req, peer);
+      const { rejection, peer: admitted } = await authorize(req, peer);
       if (rejection !== void 0) {
         res.writeHead(rejection, { "content-type": "text/plain; charset=utf-8" });
         res.end(rejection === 401 ? "unauthorized" : "forbidden");
         return;
       }
-      await bridge(req, res);
+      await bridge(req, res, admitted);
     }
   };
   const registered = webServer.register(route);
@@ -10909,19 +11015,12 @@ function setRelayUrl(value) {
   return v;
 }
 var relayCaFile = () => read().relayCaFile ?? "";
-function setRelayCaFile(value) {
-  const v = String(value ?? "").trim();
-  const s = read();
-  if (v) s.relayCaFile = v;
-  else delete s.relayCaFile;
-  write(s);
-  return v;
-}
+var relayRedactNetwork = () => read().relayRedactNetwork === true;
 var relayToken = () => {
   const v = read().relayToken;
   return typeof v === "string" ? v : "";
 };
-function setRelayToken(value) {
+function setRelayToken(value, { redactNetwork = false } = {}) {
   const v = String(value ?? "").trim();
   if (v && v.length < 16) {
     throw new Error("token \u592A\u77ED\uFF08\u81F3\u5C11 16 \u5B57\u7B26\uFF0C\u5EFA\u8BAE openssl rand -hex 24 \u751F\u6210\uFF09 | token too short (min 16 chars)");
@@ -10929,6 +11028,7 @@ function setRelayToken(value) {
   const s = read();
   if (v) s.relayToken = v;
   else delete s.relayToken;
+  if (redactNetwork) s.relayRedactNetwork = true;
   write(s);
   return v;
 }
@@ -11061,10 +11161,16 @@ function apply(ctx, config = {}, internals = {}) {
     getLanAuthEnabled: () => lanAuthEnabled(),
     getPins: () => ({ public: getPin("public"), lan: getPin("lan") }),
     isPinCustom: (kind) => pinCustom(kind),
-    getRelayConfig: () => ({ url: relayUrl(), token: relayToken(), caFile: relayCaFile(), enabled: relayEnabled() }),
-    saveRelayConfig: async ({ url, token }) => {
+    getRelayConfig: () => ({
+      url: relayUrl(),
+      token: relayToken(),
+      caFile: relayCaFile(),
+      enabled: relayEnabled(),
+      redactNetwork: relayRedactNetwork()
+    }),
+    saveRelayConfig: async ({ url, token, redactNetwork }) => {
       if (url !== void 0 && url !== "") setRelayUrl(url);
-      if (token !== void 0 && token !== "") setRelayToken(token);
+      if (token !== void 0 && token !== "") setRelayToken(token, { redactNetwork });
       setRelayEnabled(true);
     },
     // ---- 外接隧道 ----
@@ -11151,27 +11257,32 @@ function apply(ctx, config = {}, internals = {}) {
         return await statusPayload();
       case "relay.setConfig": {
         try {
-          if (payload?.url !== void 0) setRelayUrl(payload.url);
+          if (payload?.caFile) return fail2("\u8BF7\u5728\u4E3B\u673A\u672C\u5730\u914D\u7F6E CA | Configure the CA on the host");
+          if (payload?.url !== void 0) {
+            checkRelayScope({ url: relayUrl(), caFile: relayCaFile() }, payload.url);
+            setRelayUrl(payload.url);
+          }
           if (payload?.token !== void 0 && payload.token !== "") setRelayToken(payload.token);
-          if (payload?.caFile !== void 0) setRelayCaFile(payload.caFile);
         } catch (err) {
           return fail2(err?.message ?? String(err));
         }
         return await statusPayload();
       }
+      case "relay.enrollState":
+        return ok(service.enrollState());
       case "relay.enroll": {
         const url = String(payload?.url ?? "").trim();
         if (!url) return fail2("\u8BF7\u586B\u5199\u670D\u52A1\u7AEF\u5730\u5740 | server address required");
         try {
-          void service.enroll(url, String(payload?.code ?? ""));
+          await service.enroll(url, String(payload?.code ?? ""), { onlyIfUnconfigured: payload.redacted === true });
         } catch (err) {
           return fail2(err?.message ?? String(err));
         }
-        return await statusPayload();
+        return payload.redacted === true ? ok(service.enrollState()) : await statusPayload();
       }
       case "relay.enroll.cancel":
         service.enrollCancel();
-        return await statusPayload();
+        return payload?.redacted === true ? ok(service.enrollState()) : await statusPayload();
       // ---- 外接隧道 ----
       case "tunnel.status":
         return await statusPayload();
@@ -11219,6 +11330,7 @@ function apply(ctx, config = {}, internals = {}) {
         service.stopTunnel();
         return await statusPayload();
       case "lan.setEnabled":
+        await service.rebindLan(payload?.on === true);
         setLanEnabled(payload?.on === true);
         return await statusPayload();
       case "lanAuth.setEnabled":
@@ -11245,7 +11357,9 @@ function apply(ctx, config = {}, internals = {}) {
         if (payload?.confirm !== true) return fail2("\u6062\u590D\u51FA\u5382\u9700\u8981\u786E\u8BA4 | reset requires confirmation");
         service.stopRelay();
         service.stopTunnel();
+        service.enrollCancel();
         resetSettings();
+        await service.rebindLan(lanEnabled());
         const pins = resetPins();
         return ok({ ...await service.status(), accessToken: pins.public, lanToken: pins.lan });
       }

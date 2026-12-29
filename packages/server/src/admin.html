@@ -275,6 +275,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         + kv('MAC', (p.info.macs||[]).join(', '))
         + kv('局域网 IP', (p.info.ips||[]).join(', '))
         + '</div>'
+        + (p.fingerprint ? '<div class="hint">核对申请指纹 (SHA-256) <code style="overflow-wrap:anywhere;user-select:text">' + esc(p.fingerprint) + '</code></div>' : '')
         + '<div class="row" style="margin-top:10px">'
         + '客户端名 <input data-enroll="' + esc(p.id) + '" class="enroll-id" value="' + esc(slug(p.info.hostname)) + '" style="width:150px">'
         + '域名 <input data-enroll="' + esc(p.id) + '" class="enroll-domain" placeholder="可选" style="width:180px">'

@@ -4,7 +4,7 @@
 import WebSocket from 'ws';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readRelayCa } from './enrollment.mjs';
 
 const PROTOCOL = 1;
 const POOL_SIZE = 8;
@@ -59,6 +59,16 @@ export function httpBaseFromServer(input) {
   return base ? base.replace(/^ws/, 'http') : '';
 }
 
+// The CA and its exact HTTPS endpoint are provisioned together on the host.
+// WSS and HTTPS are equivalent here. No other scheme, port or path inherits it.
+export function checkRelayScope(config, destination) {
+  if (!config.caFile) return;
+  const base = httpBaseFromServer(config.url);
+  if (!base.startsWith('https://') || httpBaseFromServer(destination) !== base) {
+    throw new Error('专用 CA 仅适用于主机预设的 Relay 地址 | CA is restricted to the configured HTTPS relay');
+  }
+}
+
 /** 指数退避：base*2^n，封顶 cap，±20% 抖动。 */
 function backoffMs(attempt, cap) {
   const raw = Math.min(1000 * 2 ** Math.max(0, attempt - 1), cap);
@@ -80,12 +90,6 @@ function tokenEqualStr(a, b) { return a === b; }
  * @param {string} [opts.caFile]   自签/内网服务端的自定义 CA 证书路径
  * @param {object} [opts.hooks]     测试注入：{ WebSocket, connectTcp }
  */
-function readCaBundle(caFile) {
-  const path = String(caFile ?? '').trim();
-  if (!path) return undefined;
-  try { return readFileSync(path); } catch { return undefined; }
-}
-
 export class RelayClient {
   constructor({ serverUrl, token, proxyPort, onChange = () => {}, log = () => {}, identity = null, onRotate = null, onRevoked = null, caFile = '', hooks = {} }) {
     this.base = normalizeServerUrl(serverUrl);
@@ -96,7 +100,8 @@ export class RelayClient {
     this.identity = identity;
     this.onRotate = onRotate;
     this.onRevoked = onRevoked;
-    this.wsOptions = { ca: readCaBundle(caFile) };
+    if (caFile && !this.base.startsWith('wss://')) throw new Error('Relay CA requires WSS');
+    this.wsOptions = { ca: readRelayCa(caFile) };
     this.WS = hooks.WebSocket ?? WebSocket;
     this.connectTcp = hooks.connectTcp ?? ((port, cb) => {
       const s = net.connect(port, '127.0.0.1', () => cb(null, s));
@@ -186,7 +191,7 @@ export class RelayClient {
     if (this.stopped) return;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca } : {}) });
+      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca, rejectUnauthorized: true } : {}) });
     } catch (err) {
       this._ctlFail(err);
       return;
@@ -345,7 +350,7 @@ export class RelayClient {
     this.dataInflight++;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/data`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca } : {}) });
+      ws = new this.WS(`${this.base}/__relay/data`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca, rejectUnauthorized: true } : {}) });
     } catch {
       this.dataInflight--;
       this.dataAttempt++;

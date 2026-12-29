@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { WebSocket } from 'ws';
 
 const { createRelayServer } = await import('../src/server.mjs');
@@ -20,7 +21,7 @@ let cookie = '';
 
 const IDENTITY = {
   hostname: 'lab-pc', os: 'linux x64', version: '0.3.0',
-  macs: ['aa:bb:cc:dd:ee:ff'], ips: ['192.168.31.5'],
+  macs: ['aa:bb:cc:dd:ee:ff'], ips: ['192.0.2.5'],
 };
 
 before(async () => {
@@ -54,9 +55,10 @@ describe('准入申请', () => {
 
     const list = await (await fetch(`${base}/__relay/admin/api/enroll/list`, { headers: { cookie } })).json();
     assert.equal(list.pending.length, 1);
+    assert.equal(list.pending[0].fingerprint, createHash('sha256').update(enroll.requestId).digest('hex'));
     assert.equal(list.pending[0].info.hostname, 'lab-pc');
     assert.equal(list.pending[0].info.macs[0], 'aa:bb:cc:dd:ee:ff');
-    assert.equal(list.pending[0].info.ips[0], '192.168.31.5');
+    assert.equal(list.pending[0].info.ips[0], '192.0.2.5');
 
     const approve = await (await post('/__relay/admin/api/enroll/approve', {
       requestId: enroll.requestId, clientId: 'lab', domain: '',

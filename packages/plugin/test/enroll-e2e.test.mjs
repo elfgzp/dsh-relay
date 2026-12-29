@@ -69,6 +69,8 @@ describe('准入全链路', () => {
     cookie = login.headers.get('set-cookie').split(';')[0];
     const list = await (await fetch(`${base}/__relay/admin/api/enroll/list`, { headers: { cookie } })).json();
     assert.equal(list.pending.length, 1);
+    assert.match(service.enrollState().fingerprint, /^[a-f0-9]{64}$/);
+    assert.equal(service.enrollState().fingerprint, list.pending[0].fingerprint);
     const approve = await (await fetch(`${base}/__relay/admin/api/enroll/approve`, {
       method: 'POST', headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ requestId: list.pending[0].id, clientId: 'e2e-pc' }),

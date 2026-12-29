@@ -12,7 +12,7 @@
 // wire 格式遵循 DSH 的 client-request / server-response 信封：
 // {rpcId, method, payload} → {type:'server-response', rpcId, result}。
 
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const BODY_MAX = 8 * 1024 * 1024;
 const SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/;
 
@@ -31,7 +31,8 @@ function endpointFromPath(channel, pathname) {
 /** 旧版 dsh 兜底栅栏：仅 loopback。 */
 function trustedLoopback(req) {
   const host = String(req.headers?.host ?? '');
-  if (!LOOPBACK.has(host.split(':')[0])) return false;
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)) return false;
+  if (!LOOPBACK.has(host.replace(/:\d+$/, ''))) return false;
   if (req.headers['sec-fetch-site'] === 'cross-site') return false;
   const origin = req.headers.origin;
   if (origin === undefined) return true;
@@ -50,47 +51,37 @@ export function installRpc(ctx, { channel, handler, log = console }) {
     return () => {};
   }
 
-  /**
-   * 准入判定。返回 undefined 表示放行，否则返回要回给浏览器的状态码。
-   * @param {import('node:http').IncomingMessage} req
-   * @param {unknown} peer dsh >= 0.3.0 由 webserver/authorize 判定的 Peer
-   */
-  function authorize(req, peer) {
-    const connection = ctx?.connection;
-    // dsh >= 0.3.0：平台已完成准入并把 Peer 交给 handler —— 复用平台判定，
-    // 不再自行猜测「什么 Host 算可信」。
-    if (peer !== undefined) return undefined;
-    // dsh >= 0.3.0：没有 Peer 时显式复问一次准入（Host/Origin 栅栏 + 凭据）。
-    if (typeof connection?.admit === 'function') {
-      try {
-        const admission = connection.admit({
-          headers: req.headers,
-          method: req.method,
-          url: req.url,
-          socket: req.socket,
-        });
-        if (admission && typeof admission === 'object' && !('rejection' in admission)) return undefined;
-        const status = Number(admission?.rejection ?? 403);
-        return status === 401 || status === 403 || status === 503 ? status : 403;
-      } catch {
-        return 403;
-      }
-    }
-    // dsh 0.2.x：旧 API（0.3.0 已移除）。必须以方法形式调用，this 指向不能丢。
-    if (typeof connection?.requestRejection === 'function') {
-      try {
-        const rejection = connection.requestRejection(req);
-        return rejection === undefined ? undefined : rejection;
-      } catch {
-        return 403;
-      }
-    }
-    // 最老版本：仅回环。
-    if (!trustedLoopback(req)) return 403;
-    return undefined;
+  function isOwner(peer) {
+    return peer?.principal?.kind === 'owner' && !peer.signal?.aborted;
   }
 
-  async function bridge(req, res) {
+  // Use only the peer supplied by DSH. An explicit denial or missing
+  // principal on a modern host never falls back to legacy admission.
+  async function authorize(req, peer) {
+    if (peer !== undefined) return isOwner(peer) ? { peer } : { rejection: 403 };
+    const connection = ctx?.connection;
+    try {
+      if (typeof connection?.admit === 'function') {
+        const admission = await connection.admit({
+          headers: req.headers, method: req.method, url: req.url, socket: req.socket,
+        });
+        if (admission?.rejection !== undefined) {
+          const status = Number(admission.rejection);
+          return { rejection: [401, 403, 503].includes(status) ? status : 403 };
+        }
+        return isOwner(admission?.peer) ? { peer: admission.peer } : { rejection: 403 };
+      }
+      // Hosts predating Peer retain the original methods only.
+      if (typeof connection?.requestRejection === 'function') {
+        return { rejection: await connection.requestRejection(req) };
+      }
+      return trustedLoopback(req) ? {} : { rejection: 403 };
+    } catch {
+      return { rejection: 403 };
+    }
+  }
+
+  async function bridge(req, res, peer) {
     const abort = new AbortController();
     res.on('close', () => { if (!res.writableEnded) abort.abort(); });
 
@@ -109,7 +100,6 @@ export function installRpc(ctx, { channel, handler, log = console }) {
     }
 
     let result;
-    const url = `http://${req.headers.host ?? '127.0.0.1'}${req.url}`;
     try {
       const mediaType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
       const endpoint = endpointFromPath(channel, new URL(req.url, 'http://x').pathname);
@@ -124,6 +114,12 @@ export function installRpc(ctx, { channel, handler, log = console }) {
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch {
         res.writeHead(400).end('body is not JSON');
+        return;
+      }
+      const ownerRequired = endpoint === 'relay.enrollState'
+        || (body?.payload?.redacted === true && ['relay.enroll', 'relay.enroll.cancel'].includes(endpoint));
+      if ((peer !== undefined || ownerRequired) && !isOwner(peer)) {
+        res.writeHead(403).end('forbidden');
         return;
       }
       const rpcId = typeof body?.rpcId === 'string' ? body.rpcId : 'invalid-request';
@@ -151,13 +147,13 @@ export function installRpc(ctx, { channel, handler, log = console }) {
     kind: 'prefix',
     path: channel,
     handler: async (req, res, peer) => {
-      const rejection = authorize(req, peer);
+      const { rejection, peer: admitted } = await authorize(req, peer);
       if (rejection !== undefined) {
         res.writeHead(rejection, { 'content-type': 'text/plain; charset=utf-8' });
         res.end(rejection === 401 ? 'unauthorized' : 'forbidden');
         return;
       }
-      await bridge(req, res);
+      await bridge(req, res, admitted);
     },
   };
 

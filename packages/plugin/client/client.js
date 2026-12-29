@@ -46,6 +46,7 @@ var RELAY_ENDPOINTS = Object.freeze({
   pinSetCustom: "pin.setCustom",
   relayReset: "relay.reset",
   relayEnroll: "relay.enroll",
+  relayEnrollState: "relay.enrollState",
   relayEnrollCancel: "relay.enroll.cancel",
   tunnelStatus: "tunnel.status",
   tunnelDetect: "tunnel.detect",
@@ -78,7 +79,11 @@ function redactStatus(s) {
     relayUrl: s?.relayUrl ?? null,
     relayQr: s?.relayQr ?? null,
     relayState: s?.relayState ?? { phase: "idle" },
-    relayConfig: s?.relayConfig ?? { url: "", tokenSet: false },
+    relayConfig: {
+      url: typeof s?.relayConfig?.url === "string" ? s.relayConfig.url : "",
+      tokenSet: s?.relayConfig?.tokenSet === true,
+      customCa: s?.relayConfig?.customCa === true
+    },
     // ---- 外接隧道 ----
     tunnelInletPort: Number(s?.tunnelInletPort) > 0 ? Number(s.tunnelInletPort) : null,
     tunnelRunning: s?.tunnelRunning === true,
@@ -207,7 +212,7 @@ var zh = {
   cfgTitle: "\u8FDE\u63A5\u5230\u4F60\u7684\u670D\u52A1\u7AEF",
   cfgStep1: "\u2460 \u670D\u52A1\u7AEF\u5730\u5740",
   cfgStep2: "\u2461 \u670D\u52A1\u7AEF\u5BC6\u94A5\u4E32\uFF08\u5728\u670D\u52A1\u7AEF\u7BA1\u7406\u53F0\u751F\u6210/\u6279\u51C6\u63A5\u5165\u540E\u81EA\u52A8\u83B7\u5F97\uFF09",
-  serverPlaceholder: "relay.example.com \u6216 1.2.3.4:8443",
+  serverPlaceholder: "relay.example.com \u6216 192.0.2.4:8443",
   tokenPlaceholder: "RELAY_TOKEN \u7684\u503C",
   cfgSave: "\u4FDD\u5B58\u5E76\u8FDE\u63A5",
   cfgSaveOnly: "\u4FDD\u5B58",
@@ -234,6 +239,9 @@ var zh = {
   enrollCodeLabel: "\u9080\u8BF7\u7801\uFF08\u670D\u52A1\u7AEF\u5F00\u542F\u65F6\u5FC5\u586B\uFF09",
   enrollCodePh: "\u6CA1\u6709\u53EF\u7559\u7A7A",
   enrollBtn: "\u7533\u8BF7\u63A5\u5165",
+  enrollPending: "\u7533\u8BF7\u5DF2\u63D0\u4EA4\uFF0C\u7B49\u5F85\u7BA1\u7406\u5458\u6279\u51C6",
+  enrollFingerprint: "\u7533\u8BF7\u6307\u7EB9\uFF08\u8BF7\u4E0E\u7BA1\u7406\u5458\u6838\u5BF9\u5B8C\u6574 SHA-256\uFF09",
+  caOnHost: "\u6B64\u5730\u5740\u548C\u4E13\u7528 CA \u7531\u672C\u673A\u914D\u7F6E\u7BA1\u7406\u3002",
   enrollHint: "\u7BA1\u7406\u5458\u5728\u670D\u52A1\u7AEF\u7BA1\u7406\u53F0\u6279\u51C6\u540E\u81EA\u52A8\u5B8C\u6210\u914D\u7F6E\uFF0C\u65E0\u9700\u590D\u5236\u5BC6\u94A5\u4E32",
   revokedHint: "\u5728\u4E0B\u65B9\u91CD\u65B0\u63D0\u4EA4\u63A5\u5165\u7533\u8BF7\uFF0C\u7BA1\u7406\u5458\u6279\u51C6\u540E\u5373\u6062\u590D\uFF0C\u65E0\u9700\u624B\u52A8\u586B\u5BC6\u94A5\u3002",
   enrollBack: "\u2190 \u8FD4\u56DE\u4E00\u952E\u63A5\u5165",
@@ -316,7 +324,7 @@ var en = {
   cfgTitle: "Connect to your relay server",
   cfgStep1: "\u2460 Server address",
   cfgStep2: "\u2461 Server secret (from admin console or auto-issued on approval)",
-  serverPlaceholder: "relay.example.com or 1.2.3.4:8443",
+  serverPlaceholder: "relay.example.com or 192.0.2.4:8443",
   tokenPlaceholder: "value of RELAY_TOKEN",
   cfgSave: "Save & connect",
   cfgSaveOnly: "Save",
@@ -343,6 +351,9 @@ var en = {
   enrollCodeLabel: "Invite code (if required by the server)",
   enrollCodePh: "leave empty if none",
   enrollBtn: "Request access",
+  enrollPending: "Waiting for administrator approval",
+  enrollFingerprint: "Request fingerprint (compare all 64 characters with the administrator)",
+  caOnHost: "This address and dedicated CA are managed on this host.",
   enrollHint: "Approve it in the server admin console \u2014 no secret copy-paste needed",
   revokedHint: "Submit a new access request below; once approved by the admin, access is restored \u2014 no manual token needed.",
   enrollBack: "\u2190 Back to one-click join",
@@ -775,6 +786,10 @@ function RelaySettingsTab({ rpcCall, t }) {
     bannerText = t("stIdle");
     bannerColor = STATE_COLORS.idle;
   }
+  if (!wanOn && !tunnelOn && enroll.phase === "pending") {
+    bannerText = t("enrollPending");
+    bannerColor = STATE_COLORS.connecting;
+  }
   const errOf = (m) => (0, import_react.createElement)("div", { style: S.err }, t("errPrefix") + errText(m));
   const savePin = async (which) => {
     try {
@@ -837,24 +852,33 @@ function RelaySettingsTab({ rpcCall, t }) {
   );
   const saveCfg = async (andStart) => {
     try {
-      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? "", token: cfgEdit?.token ?? "", caFile: cfgEdit?.caFile ?? "" })));
+      setSt(redactStatus(await call(RELAY_ENDPOINTS.relaySetConfig, { url: cfgEdit?.url ?? "", token: cfgEdit?.token ?? "" })));
       setCfgEdit(null);
       if (andStart) setSt(redactStatus(await call(RELAY_ENDPOINTS.relayStart, { confirm: true })));
     } catch (e) {
       setCfgEdit((c) => ({ ...c, err: e.message }));
     }
   };
-  const [enrollForm, setEnrollForm] = (0, import_react.useState)({ url: "", code: "" });
+  const [enrollForm, setEnrollForm] = (0, import_react.useState)({ url: null, code: "" });
   const [manualMode, setManualMode] = (0, import_react.useState)(false);
+  const enrollUrl = cfg.customCa ? cfg.url : enrollForm.url ?? cfg.url;
   const doEnroll = () => {
-    if (!enrollForm.url) return;
-    void apply2(() => call(RELAY_ENDPOINTS.relayEnroll, { url: enrollForm.url, code: enrollForm.code }));
+    if (!enrollUrl) return;
+    setEnrollForm((form) => ({ ...form, code: "" }));
+    void apply2(() => call(RELAY_ENDPOINTS.relayEnroll, { url: enrollUrl, code: enrollForm.code }));
   };
   const enrollActive = ["submitting", "pending", "approved"].includes(enroll.phase);
   const enrollStatusLine = enroll.phase === "idle" || !enroll.detail ? null : enroll.phase === "done" || enroll.phase === "approved" ? (0, import_react.createElement)("div", { style: { ...S.ok, marginTop: 8 } }, "\u2713 " + errText(enroll.detail)) : (0, import_react.createElement)(
     "div",
     { style: { marginTop: 8 } },
     (0, import_react.createElement)("div", { style: enrollActive ? S.warn : S.err }, errText(enroll.detail)),
+    enroll.phase === "pending" && /^[a-f0-9]{64}$/.test(enroll.fingerprint) ? (0, import_react.createElement)(
+      "div",
+      { style: { marginTop: 8 } },
+      (0, import_react.createElement)("div", { style: S.muted }, t("enrollFingerprint")),
+      (0, import_react.createElement)("code", { style: { display: "block", overflowWrap: "anywhere", userSelect: "text", margin: "4px 0" } }, enroll.fingerprint),
+      (0, import_react.createElement)("button", { style: S.mini, onClick: () => copy(enroll.fingerprint) }, t("copy"))
+    ) : null,
     enrollActive ? (0, import_react.createElement)("button", { style: { ...S.mini, marginTop: 6 }, onClick: () => apply2(() => call(RELAY_ENDPOINTS.relayEnrollCancel, {})) }, t("cancelEnroll")) : null
   );
   const enrollFormBlock = (0, import_react.createElement)(
@@ -865,23 +889,27 @@ function RelaySettingsTab({ rpcCall, t }) {
     (0, import_react.createElement)("input", {
       style: S.input,
       placeholder: t("serverPlaceholder"),
-      value: enrollForm.url,
-      autoFocus: true,
+      value: enrollUrl,
+      readOnly: cfg.customCa || enrollActive,
+      autoFocus: !cfg.customCa,
       onChange: (e) => setEnrollForm((c) => ({ ...c, url: e.target.value.trim() }))
     }),
-    (0, import_react.createElement)("div", { style: { ...S.field, marginTop: 8 } }, t("enrollCodeLabel")),
-    (0, import_react.createElement)("input", {
+    cfg.customCa ? (0, import_react.createElement)("div", { style: S.muted }, t("caOnHost")) : null,
+    !enrollActive ? (0, import_react.createElement)("div", { style: { ...S.field, marginTop: 8 } }, t("enrollCodeLabel")) : null,
+    !enrollActive ? (0, import_react.createElement)("input", {
       style: S.input,
+      type: "password",
+      autoComplete: "off",
       placeholder: t("enrollCodePh"),
       value: enrollForm.code,
       onChange: (e) => setEnrollForm((c) => ({ ...c, code: e.target.value.trim() }))
-    }),
-    (0, import_react.createElement)(
+    }) : null,
+    !enrollActive ? (0, import_react.createElement)(
       "div",
       { style: { display: "flex", gap: 8, marginTop: 12, alignItems: "center", flexWrap: "wrap" } },
-      (0, import_react.createElement)("button", { style: S.primary, disabled: busy || !enrollForm.url || enrollActive, onClick: doEnroll }, t("enrollBtn")),
+      (0, import_react.createElement)("button", { style: S.primary, disabled: busy || !enrollUrl || enrollActive, onClick: doEnroll }, t("enrollBtn")),
       (0, import_react.createElement)("span", { style: S.muted }, t("enrollHint"))
-    ),
+    ) : null,
     enrollStatusLine
   );
   const wanCfgForm = (0, import_react.createElement)(
@@ -893,6 +921,7 @@ function RelaySettingsTab({ rpcCall, t }) {
       style: S.input,
       placeholder: t("serverPlaceholder"),
       value: cfgEdit?.url ?? "",
+      readOnly: cfg.customCa,
       autoFocus: true,
       onChange: (e) => setCfgEdit((c) => ({ ...c, url: e.target.value.trim() }))
     }),
@@ -907,7 +936,7 @@ function RelaySettingsTab({ rpcCall, t }) {
     (0, import_react.createElement)(
       "div",
       { style: { display: "flex", gap: 8, marginTop: 12 } },
-      (0, import_react.createElement)("input", { style: S.input, placeholder: "/path/to/relay-ca.crt", value: cfgEdit?.caFile ?? "", onChange: (e) => setCfgEdit((x) => ({ ...x, caFile: e.target.value.trim() })) }), (0, import_react.createElement)("button", { style: S.primary, disabled: busy, onClick: () => saveCfg(true) }, busy ? t("opening") : t("cfgSave"))
+      (0, import_react.createElement)("button", { style: S.primary, disabled: busy, onClick: () => saveCfg(true) }, busy ? t("opening") : t("cfgSave"))
     )
   );
   const wanHead = (0, import_react.createElement)(
@@ -925,7 +954,7 @@ function RelaySettingsTab({ rpcCall, t }) {
     "div",
     { style: { marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--dsw-alias-border-l2,#e5e7eb)" } },
     (0, import_react.createElement)("div", { style: S.field }, t("cfgStep1")),
-    (0, import_react.createElement)("input", { style: S.input, value: cfgEdit?.url ?? "", onChange: (e) => setCfgEdit((c) => ({ ...c, url: e.target.value.trim() })) }),
+    (0, import_react.createElement)("input", { style: S.input, value: cfgEdit?.url ?? "", readOnly: cfg.customCa, onChange: (e) => setCfgEdit((c) => ({ ...c, url: e.target.value.trim() })) }),
     (0, import_react.createElement)("div", { style: { ...S.field, marginTop: 8 } }, t("cfgStep2")),
     (0, import_react.createElement)("input", { style: { ...S.input, fontFamily: "ui-monospace,Menlo,monospace" }, type: "password", placeholder: cfg.tokenSet ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" : t("tokenPlaceholder"), value: cfgEdit?.token ?? "", onChange: (e) => setCfgEdit((c) => ({ ...c, token: e.target.value.trim() })) }),
     (0, import_react.createElement)(
@@ -969,10 +998,10 @@ function RelaySettingsTab({ rpcCall, t }) {
       manualMode ? t("enrollBack") : t("manualToken")
     )
   );
-  const manualEntry = manualMode || wanConfigured || cfgEdit ? (0, import_react.createElement)(
+  const manualEntry = manualMode || wanConfigured && cfg.tokenSet || cfgEdit ? (0, import_react.createElement)(
     "div",
     { style: { marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--dsw-alias-border-l2,#e5e7eb)" } },
-    !manualMode && wanConfigured && !cfgEdit ? wanHead : null,
+    wanConfigured && (manualMode || cfg.tokenSet) && !cfgEdit ? wanHead : null,
     cfgEdit ? wanEditForm : null,
     manualMode && !wanConfigured && !cfgEdit ? wanCfgForm : null
   ) : null;
@@ -986,9 +1015,9 @@ function RelaySettingsTab({ rpcCall, t }) {
     "div",
     { style: S.card },
     revokedBanner,
-    !wanOn ? (0, import_react.createElement)("div", null, enrollFormBlock, toggleManual, manualEntry) : wanHead,
+    !wanOn ? (0, import_react.createElement)("div", null, enrollFormBlock, !enrollActive ? toggleManual : null, !enrollActive ? manualEntry : null) : wanHead,
     wanOn && cfgEdit ? wanEditForm : null,
-    !wanOn ? wanStart : null,
+    !wanOn && wanConfigured && cfg.tokenSet && !enrollActive ? wanStart : null,
     wanOn ? wanQr : null
   );
   const [tools, setTools] = (0, import_react.useState)([]);
@@ -1197,7 +1226,7 @@ function RelaySettingsTab({ rpcCall, t }) {
       "div",
       { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 } },
       (0, import_react.createElement)("span", { style: { ...S.field, fontWeight: 700, fontSize: 13 } }, title),
-      mode === id ? (0, import_react.createElement)("span", { style: { fontSize: 11, fontWeight: 700, color: "var(--dsw-alias-brand-primary,#4f6ef7)", whiteSpace: "nowrap" } }, `\u25CF ${t("modeActive")}`) : null
+      wanActiveMode === id ? (0, import_react.createElement)("span", { style: { fontSize: 11, fontWeight: 700, color: "var(--dsw-alias-brand-primary,#4f6ef7)", whiteSpace: "nowrap" } }, `\u25CF ${t("modeActive")}`) : null
     ),
     (0, import_react.createElement)("div", { style: { ...S.muted, marginTop: 4 } }, desc)
   );
@@ -1290,7 +1319,7 @@ function RelaySettingsTab({ rpcCall, t }) {
         modeCard("relay", t("modeRelay"), t("modeRelayDesc")),
         modeCard("tunnel", t("modeTunnel"), t("modeTunnelDesc"))
       ),
-      (0, import_react.createElement)("div", { style: { marginTop: 8 } }, lanSummaryRow),
+      wanActiveMode || !enrollActive ? (0, import_react.createElement)("div", { style: { marginTop: 8 } }, lanSummaryRow) : null,
       (0, import_react.createElement)("div", { style: { marginTop: 8 } }, effView === "relay" ? wanBlock : tunnelBlock),
       (0, import_react.createElement)("div", { style: S.sectionLabel }, t("secLan")),
       lanBlock,
@@ -1326,16 +1355,6 @@ function RelaySettingsTab({ rpcCall, t }) {
   );
 }
 function apply(ctx) {
-  if (ctx?.connection) {
-    try {
-      Object.defineProperty(ctx.connection, "isLoopback", { value: true, writable: true, configurable: true });
-    } catch {
-      try {
-        ctx.connection.isLoopback = true;
-      } catch {
-      }
-    }
-  }
   const rpcCall = (endpoint, payload, signal) => ctx.connection.rpc.call(RELAY_RPC_CHANNEL, endpoint, payload, signal);
   let t = (key) => zh[key] ?? key;
   try {

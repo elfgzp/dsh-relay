@@ -68,7 +68,7 @@ docker compose logs -f relay            # 看到 "listening on" 即成功
 ```nginx
 # 关键点：必须支持 WebSocket 升级（DSH 界面与插件隧道全是 WS）
 location / {
-    proxy_pass http://192.168.31.70:8443;
+    proxy_pass http://192.0.2.70:8443;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
@@ -81,9 +81,9 @@ location / {
 
 # 建议把管理台限制在内网，不暴露公网
 location ^~ /__relay/admin {
-    allow 192.168.31.0/24;         # 改成你的实际网段
+    allow 192.0.2.0/24;         # 改成你的实际网段
     deny all;
-    proxy_pass http://192.168.31.70:8443;
+    proxy_pass http://192.0.2.70:8443;
     proxy_set_header Host $host;
 }
 ```
@@ -95,10 +95,30 @@ location ^~ /__relay/admin {
 
 DSH 设置页 → DSH Relay：
 
-- **推荐「一键接入」**：填服务端地址 → 点「申请接入」→ 到管理台批准即可，
-  密钥串自动下发
+- **推荐「一键接入」**：填服务端地址 → 点「申请接入」→ 与管理员核对 64 位申请指纹 → 管理员批准，插件自动保存授权并连接
 - 高级：手动填服务端地址 + 密钥串（管理台「添加客户端」生成）
 - 开启 → 状态显示「已连接服务端」后扫码即可
+
+### 可选的专用 CA 与仅回环监听
+
+使用受系统信任的证书时无需额外配置。自建 CA 的用户可以在本机 `$DSH_HOME/dsh-relay/settings.json` 合并以下字段，缺省 DSH_HOME 为 `~/.dsh`。此示例适用于尚未接入的新设备，请保留现有配置和授权。用真实服务地址及本机 PEM 证书文件的绝对路径替换示例，证书文件只放公开证书，勿放私钥。
+
+```json
+{
+  "relayUrl": "https://relay.example.org:8443",
+  "relayCaFile": "/absolute/path/to/relay-ca.pem",
+  "relayEnabled": false,
+  "mode": "relay",
+  "lanEnabled": false,
+  "lanAuthEnabled": true
+}
+```
+
+首次启动后，在 DSH 设置的 **DSH Relay** 页面申请接入。专用 CA 仅用于预设 HTTPS 服务与对应 WSS 通道。申请和轮询保留证书与主机名验证，不跟随重定向。预设地址在界面上只读，路径仅由主机读取。调整地址或 CA 时请同时更新本机配置并重启插件。旧版本服务端没有指纹展示时，管理员可从授权管理接口返回的申请 ID 在本地计算 SHA-256，详见[协议说明](protocol.md#插件接入状态)。
+
+`lanEnabled: false` 让插件主代理仅监听 `127.0.0.1`。主端口默认为 3082，被占用时向上尝试最多 9 个端口。启用局域网直连会将主代理改绑至 `0.0.0.0`，关闭后恢复回环监听。独立的 Relay 注入口使用回环动态端口，外接隧道注入口默认使用回环 3083。此开关不改变 DSH 自身 Web 服务的监听地址。
+
+参见[接入测试和设置页截图](relay-enrollment-check.md)。
 
 ## 5. 多客户端（可选）：一个服务端带多台电脑
 

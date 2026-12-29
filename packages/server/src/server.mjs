@@ -354,7 +354,8 @@ export function createRelayServer(overrides = {}) {
         continue;
       }
       if (r.status === 'pending') {
-        out.push({ id, createdAt: r.createdAt, sourceIp: r.sourceIp, info: r.info });
+        const fingerprint = crypto.createHash('sha256').update(id, 'utf8').digest('hex');
+        out.push({ id, fingerprint, createdAt: r.createdAt, sourceIp: r.sourceIp, info: r.info });
       }
     }
     return out;

@@ -161,7 +161,7 @@ describe('peers 帧（服务端广播）', () => {
     await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
 
     // 上报身份档案 → 服务端回一帧带 hostname/os 的 peers
-    ws.send(JSON.stringify({ type: 'info', info: { hostname: 'alpha-pc', os: 'darwin arm64', macs: ['aa:bb'], ips: ['10.0.0.9'] } }));
+    ws.send(JSON.stringify({ type: 'info', info: { hostname: 'alpha-pc', os: 'darwin arm64', macs: ['aa:bb'], ips: ['192.0.2.9'] } }));
 
     const peersFrame = await waitFor(() => {
       const f = frames.find((x) => x.type === 'peers' && x.peers?.some((p) => p.hostname === 'alpha-pc'));

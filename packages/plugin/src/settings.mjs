@@ -69,25 +69,21 @@ export function setRelayUrl(value) {
 }
 
 export const relayCaFile = () => read().relayCaFile ?? '';
-export function setRelayCaFile(value) {
-  const v = String(value ?? '').trim();
-  const s = read();
-  if (v) s.relayCaFile = v; else delete s.relayCaFile;
-  write(s);
-  return v;
-}
 
+export const relayRedactNetwork = () => read().relayRedactNetwork === true;
 export const relayToken = () => {
   const v = read().relayToken;
   return typeof v === 'string' ? v : '';
 };
-export function setRelayToken(value) {
+export function setRelayToken(value, { redactNetwork = false } = {}) {
   const v = String(value ?? '').trim();
   if (v && v.length < 16) {
     throw new Error('token 太短（至少 16 字符，建议 openssl rand -hex 24 生成） | token too short (min 16 chars)');
   }
   const s = read();
   if (v) s.relayToken = v; else delete s.relayToken;
+  // Keep this preference on later rotations and reconnects.
+  if (redactNetwork) s.relayRedactNetwork = true;
   write(s);
   return v;
 }
