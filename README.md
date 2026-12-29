@@ -15,6 +15,8 @@ man in the middle is you — not a tunnel cloud.
 
 [Device switching and management screenshots (Chinese)](docs/device-switch-validation.md)
 
+[Workspace session list and machine grouping preview (Chinese)](docs/workspace-sessions.md)
+
 ## How it works
 
 ```

@@ -13,6 +13,8 @@
 
 [切换设备、继续会话与清理旧设备的实测截图](docs/device-switch-validation.md)
 
+[工作区会话列表预览，支持平铺与按机器分组](docs/workspace-sessions.md)
+
 ## 工作原理
 
 ```
