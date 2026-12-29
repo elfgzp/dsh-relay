@@ -11,6 +11,8 @@
 
 [接入审批与专用 CA 测试记录](docs/relay-enrollment-check.md)
 
+[切换设备、继续会话与清理旧设备的实测截图](docs/device-switch-validation.md)
+
 ## 工作原理
 
 ```

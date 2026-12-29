@@ -13,6 +13,8 @@ man in the middle is you — not a tunnel cloud.
 
 [Enrollment and scoped CA test report (Chinese)](docs/relay-enrollment-check.md)
 
+[Device switching and management screenshots (Chinese)](docs/device-switch-validation.md)
+
 ## How it works
 
 ```
