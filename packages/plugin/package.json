@@ -1,6 +1,6 @@
 {
   "name": "dsh-relay",
-  "description": "手机随时访问你自己的 DSH：流量走你自己的 NAS 中继（自托管），或复用你已有的 frp 服务。局域网扫码 + frp 隧道，启动前真实验证，断线自动重连。",
+  "description": "在一个 DeepSeek Harness 工作区按设备整理会话，并排续聊远端会话，使用目标机的模型与插件，也能用手机扫码访问。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -14,7 +14,8 @@
     "client/client.js",
     "cordis.patch.yml",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build": "node build-host.mjs && node client/build.mjs",
@@ -46,7 +47,10 @@
     "tunnel",
     "frp",
     "self-hosted",
-    "nas"
+    "nas",
+    "multi-device",
+    "workspace",
+    "sessions"
   ],
   "repository": {
     "type": "git",
@@ -57,7 +61,7 @@
     "url": "https://github.com/elfgzp/dsh-relay/issues"
   },
   "homepage": "https://github.com/elfgzp/dsh-relay#readme",
-  "version": "0.7.2-dev.ca",
+  "version": "0.8.0",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -66,6 +70,8 @@
       "inject": [
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-locale"
       ],
       "platform": "web"

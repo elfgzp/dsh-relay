@@ -1,95 +1,36 @@
-# NAS 部署指南
+# 部署 HTTPS 中继
 
-目标：在一台有公网 IPv4 的 NAS / Linux 机器上，把 `dsh-relay-server` 跑起来。
+在一台所有参与设备都能访问的主机上部署一次。局域网内也能自建，只有从外网连接家庭网络时才需要额外的公网路由。只想用手机同网扫码时，直接按[插件快速开始](../README.md)操作。
 
-> 不想自建服务端？外接隧道模式复用已有的 frp 等内网穿透工具，零部署——
-> 见 [tunnel.md](tunnel.md)。本指南只面向「要一台自己掌控的多客户端中继」的场景。
+## 1. 准备主机
 
-## 0. 前提检查
+先按[服务端快速开始](../packages/server/README.md)获取对应版本、准备证书和数据目录。直接用 Node 运行时，照该页启动即可。使用 Docker 时，在 `packages/server` 目录完成相同的文件准备，跳过 npm 安装和 Node 启动步骤。
 
-- NAS 能跑 Docker（群晖 Container Manager / 威联通 Container Station / 任意 Linux + docker compose）
-- 家宽有**公网 IPv4**：百度搜「IP」看到的地址 == 路由器 WAN 口地址。没有的话，本方案不适用（可考虑 frp + VPS）
-- 一个域名解析到家里 IP。IP 会变就上 DDNS（ddns-go、群晖自带 DDNS 等均可）
+- 证书应覆盖所有设备使用的中继域名。更新证书后重启服务。不要把私钥复制给客户端。
+- 默认端口是 8443。向外映射 443 时使用 TCP 转发。多端会话要求中继自身收到 TLS 连接，仅在上游终止 HTTPS 后转发明文 HTTP 无法提供设备组会话。
+- 限制管理入口的网络访问。对外提供选择页时，建议设置 `RELAY_PORTAL_PASSWORD`。只批准已核对完整申请指纹的请求。
 
-## 1. 签发 TLS 证书
+## 2. 使用 Docker Compose
 
-手机到 NAS 必须是 HTTPS。三选一：
+Compose 将本机的 `./data` 和 `./certs` 挂载到容器。以拥有这些文件的普通 Linux 用户启动。用下面的环境变量让容器采用该用户的 UID 和 GID，避免给其他用户开放私钥。日后管理同一服务时沿用相同设置。
 
-### 方式 A：certbot（推荐，全自动）
-
-```bash
-cd packages/server
-mkdir certs
-# 首次签发（需要 80 端口可用）：
-docker run --rm -p 80:80 -v "$PWD/certs:/etc/letsencrypt" certbot/certbot \
-  certonly --standalone -d dsh.example.com --email you@example.com --agree-tos --no-eff-email
-cp certs/live/dsh.example.com/fullchain.pem certs/
-cp certs/live/dsh.example.com/privkey.pem certs/
+```sh
+export RELAY_RUN_AS="$(id -u):$(id -g)"
+docker compose up -d --build
+docker compose ps
 ```
 
-续期（crontab）：
+将域名换成自己的地址，在浏览器访问 `https://relay.example.com:8443/__relay/status` 检查服务。管理台位于同一域名的 `/__relay/admin`，使用 `data/admin-password` 中的密码。默认 Compose 使用可写的 `data/clients.json` 注册表。配置单台机器的固定密钥不能代替注册表。
 
-```
-0 4 * * 1 cd /path/to/packages/server && docker run --rm -p 80:80 -v "$PWD/certs:/etc/letsencrypt" certbot/certbot renew && docker compose restart relay
-```
+## 3. 从旧版升级
 
-### 方式 B：已有通配符证书
+停止旧中继，安全备份完整数据目录、服务配置和证书。已有注册表请直接保留，切勿用空数组覆盖。对缺少登记标识的老注册表，先在停服时用新版运行一次以下命令，再启动新版服务。Docker 用户可以使用已重新构建的镜像，执行 `docker compose run --rm relay node src/server.mjs init-registrations /data/clients.json`。
 
-把 `fullchain.pem` / `privkey.pem` 放进 `packages/server/certs/` 即可。
-
-### 方式 C：仅测试（不安全）
-
-compose 里删掉 `RELAY_TLS_CERT` / `RELAY_TLS_KEY` 两个环境变量即可——服务端检测不到证书会自动退化为无 TLS 模式（协议行为不变，仅少加密层）。**仅限本机调试，勿暴露公网。**
-
-## 2. 配置与启动
-
-```bash
-cd packages/server
-openssl rand -hex 24                    # 复制输出
-cp .env.example .env                    # 编辑 .env：RELAY_TOKEN=<复制的值>
-docker compose up -d
-docker compose logs -f relay            # 看到 "listening on" 即成功
+```sh
+node src/server.mjs init-registrations data/clients.json
 ```
 
-自检（本机）：`curl -k https://127.0.0.1:8443/__relay/status` → `{"ok":true,...}`
-
-## 3. 路由器端口转发
-
-| 外部端口 | 内部目标 | 用途 |
-|---|---|---|
-| 443 | NAS:8443 (TCP) | 手机访问 + 插件隧道（同一端口，自动分流） |
-| 80 | NAS:80 (TCP) | 仅 certbot 签发/续期时需要（方式 A） |
-
-### 替代方案：已有 nginx 反向代理（无需在服务端上配证书）
-
-如果家里已有 OpenResty/1Panel 之类的反代（或者把服务端放在 VPS 上），可以直接用
-「公网域名(HTTPS) → 反代 → http://内网:8443」的方式，TLS 由反代终止：
-
-```nginx
-# 关键点：必须支持 WebSocket 升级（DSH 界面与插件隧道全是 WS）
-location / {
-    proxy_pass http://192.0.2.70:8443;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_set_header Host $host;
-    proxy_read_timeout 3600s;      # 长连接别被默认 60s 掐断
-    proxy_send_timeout 3600s;
-    client_max_body_size 16m;      # DSH 单请求上限 8MB，留余量
-    proxy_buffering off;           # 流式透传
-}
-
-# 建议把管理台限制在内网，不暴露公网
-location ^~ /__relay/admin {
-    allow 192.0.2.0/24;         # 改成你的实际网段
-    deny all;
-    proxy_pass http://192.0.2.70:8443;
-    proxy_set_header Host $host;
-}
-```
-
-注意：站点要**关掉 HTTP/2**（nginx 的 h2 不支持 WebSocket 升级）。此方式下插件填
-反代域名即可（如 `relay.example.com`，nginx 上的 https/wss 自动生效）。
+升级各端插件并重启对应实例。回滚时停服并恢复匹配版本的程序和备份。不要把测试注册表写入正式目录。
 
 ## 4. 电脑端配置
 
@@ -124,7 +65,7 @@ DSH 设置页 → DSH Relay：
 
 在管理台清理旧登记前，请先[核对客户端 ID 和删除确认画面](device-switch-validation.md)。
 
-一个服务端可以同时服务任意多台 DSH（协议 v1.1 多租户），**不需要额外域名 / DNS**。
+一个中继地址可以登记多台 DSH。若要在工作区中互访，还需[用设备码配对](../README.md#连接两台电脑)。
 
 ### 推荐方式：入口页 + 专属二维码（零 DNS）
 
@@ -159,22 +100,22 @@ docker compose run --rm relay node src/server.mjs add-client /data/clients.json 
 
 规则：
 
-- 客户端之间完全隔离：token 不同、连接池不同，拿到 A 的 token 碰不到 B
+- 各客户端分别持有连接密钥。已配对的组员默认双向互通，权限可以在各台电脑的设备管理里单独调整。
 - 查看现状：`docker compose run --rm relay node src/server.mjs list-clients /data/clients.json`
 
 ## 排障
 
 | 症状 | 检查 |
 |---|---|
-| 插件一直「重连中」 | `curl -k https://域名/__relay/status` 通不通；token 是否一致；路由器 443→8443 是否 TCP 转发 |
+| 插件一直「重连中」 | `curl https://域名/__relay/status` 通不通；token 是否一致；路由器 443→8443 是否 TCP 转发 |
 | 浏览器打开域名 503 | 服务端起来了但插件未连接（池为空）——检查插件设置页状态 |
-| 打开是登录页但密码总是错 | 电脑端设置页的「访问密码」会随 DSH 重启轮换（自定义则固定），回设置页看当前值 |
+| 打开是登录页但密码总是错 | 请核对公网与局域网入口各自的 PIN，重启后浏览器可能需要重新登录 |
 | 手机流量走不了、设置页正常 | 检查 NAS 时间是否准确（TLS 对时间敏感）；ALPN 是否被中间设备改写（本服务端强制 http/1.1） |
 | 家里 IP 变了 | 上 DDNS；域名解析生效后无需改插件（插件始终主动外连） |
 
 ## 安全清单
 
-- [ ] RELAY_TOKEN 足够长且未提交进任何仓库
+- [ ] 注册表、密码、证书私钥和应用日志只对管理员及服务账号可读
 - [ ] 路由器**只**转发了 443（和签证书用的 80），不要把 NAS 管理界面暴露公网
-- [ ] 访问密码未分享（二维码 = 钥匙）
-- [ ] 定期 `docker compose pull && up -d` 更新镜像
+- [ ] 访问密码、设备码和入口二维码只提供给可信设备
+- [ ] 升级时先备份，再从相应版本的源码重新构建镜像

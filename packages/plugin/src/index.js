@@ -11,9 +11,15 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { randomInt } from 'node:crypto';
 
+import { createNativeTarget } from './native-target.mjs';
+import { installNativeRoutes, nativeBrowser } from './native-source.mjs';
 import { createRelayService } from './service.mjs';
 import { checkRelayScope } from './relay.mjs';
 import { installRpc } from './rpc.mjs';
+import { createSessionAccess, sessionError } from './session-access.mjs';
+import { createPreferences } from './permissions.mjs';
+import { createUpdateRunner } from './update-runner.mjs';
+import { createSessionHost } from './session-host.mjs';
 import {
   lanEnabled, setLanEnabled, lanAuthEnabled, setLanAuthEnabled,
   lanIpOverride, setLanIpOverride, pinCustom, setPinCustom,
@@ -87,12 +93,24 @@ export function apply(ctx, config = {}, internals = {}) {
   // 所以这里不能写死回环，否则代理一律 502（upstream unreachable）。
   const dshHost = internals.dshHost ?? ctx.webServer?.host ?? '127.0.0.1';
 
+  const pluginVersion = (() => {
+      try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version; } catch { return ''; }
+    })();
+  const nativeEnabled = config.nativeViews === true;
+  let target, routes;
+  const native = {
+    enabled: () => !!target && !!routes,
+    recheck: () => { target?.recheck(); routes?.recheck(); },
+    accept: (ws,identity) => target?.accept(ws,identity),
+  };
   const service = internals.service ?? createRelayService({
     dshPort,
     dshHost,
     port: internals.port ?? config.port ?? (proxyPort() || 3082),
     home: internals.home,
     hooks: internals.hooks ?? {},
+    onSessionRequest: packet => sessions.receive(packet),
+    native,
     getLanIpOverride: () => lanIpOverride(),
     getLanEnabled: () => lanEnabled(),
     getLanAuthEnabled: () => lanAuthEnabled(),
@@ -113,9 +131,7 @@ export function apply(ctx, config = {}, internals = {}) {
     saveTunnelInletPort: (p) => { setTunnelInletPort(p); },
     getAccessMode: () => accessMode(),
     setAccessMode: (mode) => { setAccessMode(mode); },
-    pluginVersion: (() => {
-      try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version; } catch { return ''; }
-    })(),
+    pluginVersion,
     onRelayReady: () => {
       logger.info('dsh-relay: relay ready | 中继已就绪');
     },
@@ -145,8 +161,52 @@ export function apply(ctx, config = {}, internals = {}) {
     log: logger,
   });
 
+  // Optional on older DSH builds. Keep the owner's UI usable as a client even
+  // when this host has no controller. No incoming workspace access by default.
+  let sessionHost = null;
+  const preferences = createPreferences(join(internals.home ?? homeDir(), 'dsh-relay', 'session-permissions.json'), relayUrl);
+  if (nativeEnabled && typeof ctx.webServer?.registerUpgrade==='function') {
+    ctx.inject?.(['connection:authentication'],scope=>{
+      const roster=()=>service.sessionPeers();
+      try {
+        target=createNativeTarget(scope,{roster,preferences,port:dshPort,host:dshHost});
+        routes=installNativeRoutes(ctx.webServer,{roster,open:p=>service.openNative(p),owns:p=>target?.owns(p)});
+        const script='('+nativeBrowser.toString()+')(window);';
+        scope.on('webserver/index-inject',(table,peer)=>{
+          if(target?.owns(peer))table.unshift({kind:'script',placement:'head',text:script});
+        });
+        native.recheck();
+      } catch {
+        routes?.close(); void target?.close(); routes=target=null;
+        logger.warn('dsh-relay: native views unavailable on this host');
+        return;
+      }
+      scope.effect(()=>async ()=>{
+        const active=target;
+        routes?.close(); routes=target=null;
+        await active?.close();
+      }, 'dsh-relay: withdraw native views');
+    });
+  }
+  const updater = createUpdateRunner(ctx, {currentVersion:pluginVersion, release:config.updateRelease, restart:internals.restart});
+  const sessions = createSessionAccess({service, host: () => sessionHost, preferences, updater});
+  const maintenance = setInterval(() => { void sessions.tick(); }, 15000);
+  maintenance.unref?.();
+  ctx.inject?.(['sessionController', 'workspaceRegistry'], scope => {
+    const adapter = createSessionHost(scope);
+    sessionHost = adapter;
+    scope.effect(() => () => {
+      if (sessionHost === adapter) { sessionHost = null; sessions.clear(); }
+    }, 'dsh-relay: clear session grants');
+  });
+
   // RPC 端点
-  const handler = async (endpoint, payload) => {
+  const handler = async (endpoint, payload, _signal, peer) => {
+    if (peer && target?.owns(peer)) {
+      if(endpoint!=='relay.session' || payload?.op!=='devices')return fail('Not available in a nested view');
+      const r=service.sessionPeers();
+      return ok(r ? {ok:true,value:{self:r.self,instance:r.instance}} : {ok:false,code:'OFFLINE'});
+    }
     const statusPayload = async () => {
       const s = await service.status();
       return ok({
@@ -159,6 +219,13 @@ export function apply(ctx, config = {}, internals = {}) {
     };
 
     switch (endpoint) {
+      case 'relay.session':
+        // Keep business errors inside the success value: the RPC client drops
+        // unknown protocol error codes. Never expose a backend error message.
+        try { return ok({ ok: true, value: await sessions.call(payload) }); }
+        catch (error) { return ok({ ok: false, code: sessionError(error) }); }
+        finally { if(payload?.op==='control' || payload?.op==='pair') native.recheck(); }
+
       case 'relay.status':
         return await statusPayload();
 
@@ -293,6 +360,8 @@ export function apply(ctx, config = {}, internals = {}) {
         service.stopRelay();
         service.stopTunnel();
         service.enrollCancel();
+        preferences.reset();
+        sessions.clear();
         resetSettings();
         await service.rebindLan(lanEnabled());
         const pins = resetPins();
@@ -322,6 +391,8 @@ export function apply(ctx, config = {}, internals = {}) {
     });
 
   ctx.effect(() => async () => {
+    clearInterval(maintenance);
+    sessions.clear();
     try { disposeRpc?.(); } catch { /* 忽略 */ }
     await service.dispose();
   }, 'dsh-relay: stop proxy and relay');

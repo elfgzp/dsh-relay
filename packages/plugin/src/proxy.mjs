@@ -578,7 +578,19 @@ export function createRelayProxy({
   track(server);
 
   // 隧道专用入口：仅监听回环，relay 客户端从这里注入；其上流量一律按公网强制 PIN
-  const inlet = createServer((req, res) => handleRequest(req, res, true));
+  const inlet = createServer((req, res) => {
+    // 中继只按每条 TCP 连接的首个 HTTP 请求分流。复用旧连接时，让浏览器重连并将门户请求原样交还中继。
+    const path = req.url?.split('?', 1)[0];
+    if (path === '/_' || path === '/_/') {
+      req.resume();
+      res.writeHead(307, {
+        location: req.url, connection: 'close', 'cache-control': 'no-store', 'content-length': '0',
+      });
+      res.end();
+      return;
+    }
+    handleRequest(req, res, true);
+  });
   inlet.on('upgrade', (req, socket, head) => handleUpgrade(req, socket, head, true));
   track(inlet);
 

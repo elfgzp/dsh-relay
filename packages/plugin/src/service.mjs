@@ -84,6 +84,8 @@ export function createRelayService({
   setAccessMode = null,          // (mode) => void：启动/停止时同步持久化
   pluginVersion = '',
   onRelayReady = () => {},
+  onSessionRequest,
+  native,
   /** dsh web 浏览器会话启动 token（实时取，issue 平台契约：GET / 首次需 ?token= 换 cookie） */
   launchToken = () => '',
   log = console,
@@ -337,6 +339,8 @@ export function createRelayService({
         caFile: cfg.caFile,
         proxyPort: p.inletPort ?? p.port,
         identity: collectIdentity(cfg.redactNetwork),
+        onSessionRequest,
+        native,
         onRotate: (token) => {
           // 服务端轮换密钥：持久化新密钥（start() 读 getRelayConfig 时即用新值）
           try { saveRelayConfig?.({ url: cfg.url, token }); } catch (err) { logWarn(`dsh-relay: persist rotated token failed: ${err?.message ?? err}`); }
@@ -504,6 +508,19 @@ export function createRelayService({
      * 结构 { self, peers:[{id,name,hostname,os,online}] } —— 只含公开身份。
      * 老服务端不发 peers 帧 / 还没连上 → { self: null, peers: [] }（空兜底，不报错）。
      */
+    openNative(peer) { return client.openNative(peer); },
+    sessionPeers() { return client?.sessionPeers?.() ?? null; },
+
+    async pairDevice(request) {
+      if (!client?.running || !client.pairDevice) throw Object.assign(new Error('OFFLINE'), {code:'OFFLINE'});
+      return client.pairDevice(request);
+    },
+
+    async requestSession(packet) {
+      if (!client?.running || !client.requestSession) throw Object.assign(new Error('OFFLINE'), { code:'OFFLINE' });
+      return client.requestSession(packet);
+    },
+
     peers() {
       const p = client?.peers ?? client?.server?.peers ?? null;
       return {
@@ -575,6 +592,7 @@ export function createRelayService({
         tunnelConfig: { tool: tcfg.tool, binPath: tcfg.binPath, config: tcfg.config },
         enroll: this.enrollState(),
         // 在线机器清单（老服务端 → 空数组兜底；设置页选择器据此渲染）
+        sessionDevices: this.sessionPeers()?.peers.map(peer => peer.id) ?? null,
         peers: peers.peers,
         self: peers.self,
       };

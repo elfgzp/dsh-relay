@@ -320,10 +320,12 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
         + kv('MAC', c.identity && c.identity.macs.length ? esc(c.identity.macs.join(', ')) : '—')
         + kv('局域网 IP', c.identity && c.identity.ips.length ? esc(c.identity.ips.join(', ')) : '—')
         + kv('来源 IP', c.connected ? esc(c.clientIp || '—') : '—')
+        + kv('会话配对', c.paired?.length ? c.paired.join('、') : '未配对')
         + kv('手机 / 空闲池', c.phone + ' / ' + c.idle)
         + kv('密钥龄期', esc(rotateInfo))
         + '</div>'
         + '<div class="actions">'
+        + (data.mutable && c.paired?.length ? '<button class="danger small" data-act="unpair" data-id="' + esc(c.id) + '" data-issued="' + esc(c.issuedAt) + '">移出配对组</button>' : '')
         + '<button class="ghost small" data-act="rename" data-id="' + esc(c.id) + '">改显示名</button>'
         + '<button class="ghost small" data-act="rotate" data-id="' + esc(c.id) + '">轮换密钥</button>'
         + '<button class="ghost small" data-act="domain" data-id="' + esc(c.id) + '" data-domain="' + esc(c.domain) + '">改域名</button>'
@@ -333,6 +335,17 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
     for (const b of el.querySelectorAll('[data-act]')) {
       const id = b.getAttribute('data-id');
       const act = b.getAttribute('data-act');
+      if (act === 'unpair') b.onclick = () => askConfirm('移出配对组',
+        '移出「' + id + '」后，它将失去与组内其他设备的双向会话访问权限。其余成员仍可互访。', async () => {
+          try {
+            const { data } = await api('/__relay/admin/api/clients/unpair', {
+              method: 'POST', body: JSON.stringify({ id, issuedAt: Number(b.dataset.issued) }),
+            });
+            if (data.ok) toast('已将「' + id + '」移出配对组');
+            else toast('移出失败，请刷新后重试', false);
+            refresh();
+          } catch { toast('未确认是否已移出，请刷新后查看', false); }
+        });
       if (act === 'rotate') b.onclick = () => askConfirm('轮换密钥', '确定轮换「' + id + '」的密钥串？旧密钥宽限 10 分钟，在线客户端会自动收到新密钥。', () => doRotate(id));
       if (act === 'remove') b.onclick = () => askConfirm('删除客户端', '确定删除「' + id + '」？它的隧道会立刻断开，密钥作废。', () => doRemove(id));
       if (act === 'domain') b.onclick = () => { domainTarget = id; $('domainInput').value = b.getAttribute('data-domain') || ''; $('domainDlg').showModal(); };

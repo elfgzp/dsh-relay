@@ -78,6 +78,29 @@ function backoffMs(attempt, cap) {
 
 function tokenEqualStr(a, b) { return a === b; }
 
+const SESSION_OPS = new Set(['catalog', 'list', 'create', 'read', 'send', 'cancel']);
+const validVersion = value => typeof value === 'string' && value.length <= 64
+  && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(value);
+const sessionError = code => Object.assign(new Error(code), { code });
+const instanceId = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+
+function sessionJSON(value, limit) {
+  let json;
+  try { json = JSON.stringify(value); } catch { /* non-JSON input */ }
+  if (!json) throw sessionError('SESSION_INVALID');
+  if (Buffer.byteLength(json) > limit) throw sessionError('SESSION_TOO_LARGE');
+  return JSON.parse(json);
+}
+
+function sessionResult(value) {
+  const result = sessionJSON(value, 256 * 1024);
+  if (result?.ok === true && Object.hasOwn(result, 'value')) return { ok: true, value: result.value };
+  if (result?.ok === false && typeof result.code === 'string' && result.code.length <= 128) {
+    return { ok: false, code: result.code };
+  }
+  throw sessionError('SESSION_INVALID');
+}
+
 /**
  * relay 隧道客户端。
  * @param {object} opts
@@ -88,18 +111,29 @@ function tokenEqualStr(a, b) { return a === b; }
  * @param {object} [opts.identity]  身份档案（连接后上报服务端入档）
  * @param {(token:string)=>void} [opts.onRotate] 服务端轮换密钥后的持久化回调
  * @param {string} [opts.caFile]   自签/内网服务端的自定义 CA 证书路径
+ * @param {Function} [opts.onSessionRequest] Validate local policy before handling a directed peer request.
  * @param {object} [opts.hooks]     测试注入：{ WebSocket, connectTcp }
  */
 export class RelayClient {
-  constructor({ serverUrl, token, proxyPort, onChange = () => {}, log = () => {}, identity = null, onRotate = null, onRevoked = null, caFile = '', hooks = {} }) {
+  constructor({ serverUrl, token, proxyPort, onChange = () => {}, log = () => {}, identity = null, onRotate = null, onRevoked = null, caFile = '', onSessionRequest = null, native = null, hooks = {} }) {
     this.base = normalizeServerUrl(serverUrl);
     this.token = String(token ?? '');
     this.proxyPort = proxyPort;
     this.onChange = onChange;
     this.log = log;
     this.identity = identity;
+    this._maintenanceVersion = validVersion(identity?.version) ? identity.version : null;
     this.onRotate = onRotate;
     this.onRevoked = onRevoked;
+    const secure = this.base.startsWith('wss://') || (hooks.allowInsecureSessionTest === true
+      && this.base.startsWith('ws://') && new URL(this.base).hostname === '127.0.0.1');
+    this.onSessionRequest = secure && typeof onSessionRequest === 'function' ? onSessionRequest : null;
+    this.native = this.onSessionRequest && this.base.startsWith('wss://') ? native : null;
+    this._sessionCalls = new Map();
+    this._pairCalls = new Map();
+    this._sessionActive = 0;
+    this._sessionView = null;
+    this._sessionTimeout = Math.min(30_000, Math.max(1, hooks.sessionTimeoutMs || 30_000));
     if (caFile && !this.base.startsWith('wss://')) throw new Error('Relay CA requires WSS');
     this.wsOptions = { ca: readRelayCa(caFile) };
     this.WS = hooks.WebSocket ?? WebSocket;
@@ -174,6 +208,7 @@ export class RelayClient {
     this.pingTimer = null;
     try { this.ctl?.close(1000, 'stopped'); } catch { /* 忽略 */ }
     this.ctl = null;
+    this._resetSessions();
     for (const ws of [...this.pool]) { try { ws.close(1000, 'stopped'); } catch { /* 忽略 */ } }
     this.pool.clear();
     this.phase = 'idle';
@@ -186,17 +221,170 @@ export class RelayClient {
 
   dispose() { this.stop(); }
 
+  openNative(peer) {
+    const r = this.sessionPeers();
+    if (!this.native?.enabled() || !r?.peers.some(p=>p.id===peer.id && p.instance===peer.instance && p.native && p.mutual))
+      throw sessionError('SESSION_OFFLINE');
+    return new this.WS(this.base+'/__relay/native', {
+      headers: {'x-relay-token':this.token,'x-relay-instance':r.instance,
+        'x-relay-target':peer.id,'x-relay-target-instance':peer.instance},
+      handshakeTimeout:10000, perMessageDeflate:false, maxPayload:4*1024*1024,
+      ...(this.wsOptions.ca ? {ca:this.wsOptions.ca,rejectUnauthorized:true} : {}),
+    });
+  }
+
+  /** Only live session-capable peers, bound to this control generation. */
+  sessionPeers() {
+    return this._sessionView && this.ctl?.readyState === WebSocket.OPEN
+      ? structuredClone(this._sessionView) : null;
+  }
+
+  async pairDevice(request) {
+    const fail = code => ({ ok: false, code });
+    const ws = this.ctl;
+    if (ws?.readyState !== WebSocket.OPEN || !this._sessionView) return fail('OFFLINE');
+    if (!this._sessionView.pairing) return fail('UNAVAILABLE');
+    let req;
+    try { req = sessionJSON(request, 1024); } catch { return fail('INVALID'); }
+    const fields = req?.op === 'connect' ? ['op', 'code', 'target'] :
+      req?.op === 'unpair' ? ['op', 'target', 'registration'] : ['op'];
+    if (!['generate', 'status', 'connect', 'cancel', 'unpair'].includes(req?.op)
+        || Object.keys(req).some(k => !fields.includes(k))) return fail('INVALID');
+    if (this._pairCalls.size >= 8 || ws.bufferedAmount > 2 * 1024 * 1024) return fail('BUSY');
+    const nonce = randomBytes(16).toString('hex');
+    return new Promise(resolve => {
+      const timer = setTimeout(() => this._finishPair(nonce, fail('UNAVAILABLE')), this._sessionTimeout);
+      timer.unref?.();
+      this._pairCalls.set(nonce, { resolve, timer });
+      try { ws.send(JSON.stringify({ type: 'session-pair', nonce, request: req })); }
+      catch { this._finishPair(nonce, fail('OFFLINE')); }
+    });
+  }
+
+  _finishPair(nonce, result) {
+    const call = this._pairCalls.get(nonce);
+    if (!call) return;
+    clearTimeout(call.timer);
+    this._pairCalls.delete(nonce);
+    try { call.resolve(sessionResult(result)); }
+    catch { call.resolve({ ok: false, code: 'INVALID' }); }
+  }
+
+  async requestSession({ id, instance, body } = {}) {
+    const ws = this.ctl;
+    if (!this._sessionView || ws?.readyState !== WebSocket.OPEN) throw sessionError('SESSION_DISCONNECTED');
+    if (!this._knowsSessionPeer(id, instance)) throw sessionError('SESSION_OFFLINE');
+    const payload = sessionJSON(body, 16 * 1024);
+    if (!this._allowsSessionBody(payload, id, instance)) throw sessionError('SESSION_INVALID');
+    if (this._sessionCalls.size >= 8 || ws.bufferedAmount > 2 * 1024 * 1024) throw sessionError('SESSION_BUSY');
+    const nonce = randomBytes(16).toString('hex');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._finishSession(nonce, 'SESSION_TIMEOUT');
+        if (this.ctl === ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: 'session-abandon', nonce })); } catch { /* disconnect */ }
+        }
+      }, this._sessionTimeout);
+      timer.unref?.();
+      this._sessionCalls.set(nonce, { id, instance, resolve, reject, timer });
+      try { ws.send(JSON.stringify({ type: 'session-request', nonce, id, instance, body: payload })); }
+      catch { this._finishSession(nonce, 'SESSION_DISCONNECTED'); }
+    });
+  }
+
+  _allowsSessionBody(body, id, instance) {
+    if (SESSION_OPS.has(body?.op)) return true;
+    return (body?.op === 'accessRequest' || body?.op === 'updateNotice') && Object.keys(body).length === 1
+      && this._sessionView?.peers.some(p => p.id === id && p.instance === instance && p.maintenance === true);
+  }
+
+  _knowsSessionPeer(id, instance) {
+    return this._sessionView?.peers.some(p => p.id === id && p.instance === instance);
+  }
+
+  _finishSession(nonce, error, result) {
+    const call = this._sessionCalls.get(nonce);
+    if (!call) return;
+    clearTimeout(call.timer);
+    this._sessionCalls.delete(nonce);
+    if (error) return call.reject(sessionError(error));
+    try { call.resolve(sessionResult(result)); }
+    catch (err) { call.reject(err); }
+  }
+
+  _resetSessions() {
+    // Old peers must not become legacy full-page links while reconnecting.
+    this.peers = null;
+    this.server = null;
+    this._sessionView = null;
+    this.native?.recheck();
+    for (const nonce of this._sessionCalls.keys()) this._finishSession(nonce, 'SESSION_DISCONNECTED');
+    for (const nonce of this._pairCalls.keys()) this._finishPair(nonce, { ok: false, code: 'OFFLINE' });
+  }
+
+  async _serveSession(ws, { from, instance, toInstance, body, ticket }) {
+    if (!instanceId(ticket) || this._sessionView?.instance !== toInstance || !this._knowsSessionPeer(from, instance)) return;
+    const reply = data => {
+      if (this.ctl !== ws || ws.readyState !== WebSocket.OPEN || !this._knowsSessionPeer(from, instance)) return;
+      try { ws.send(JSON.stringify({ type: 'session-reply', ticket, ...data })); } catch { /* disconnect */ }
+    };
+    if (this._sessionActive >= 8 || ws.bufferedAmount > 2 * 1024 * 1024) return reply({ error: 'SESSION_BUSY' });
+    if (!this._allowsSessionBody(body, from, instance)) return reply({ error: 'SESSION_INVALID' });
+    this._sessionActive++;
+    try {
+      const payload = sessionJSON(body, 16 * 1024);
+      let result;
+      try { result = await this.onSessionRequest({ from, instance, body: payload }); }
+      catch { return reply({ error: 'SESSION_HANDLER_FAILED' }); }
+      reply({ result: sessionResult(result) });
+    } catch (err) {
+      reply({ error: err.code === 'SESSION_TOO_LARGE' ? err.code : 'SESSION_INVALID' });
+    } finally { this._sessionActive--; }
+  }
+
+  _receiveSession(ws, msg) {
+    if (msg.type === 'session-peers') {
+      if (msg.self !== this.server?.client || !instanceId(msg.instance) || !Array.isArray(msg.peers)) return;
+      const maintenance = this._maintenanceVersion && instanceId(msg.registration);
+      const pairing = maintenance && msg.pairing === 1;
+      const peers = msg.peers.filter(p => typeof p?.id === 'string' && p.id !== msg.self && instanceId(p.instance))
+        .map(({ id, instance, registration, maintenance: supported, version, mutual, native, pairing: ready }) => ({
+          id, instance,
+          ...(maintenance && supported === true && instanceId(registration) && validVersion(version)
+            ? { registration, maintenance: true, version,
+              ...(pairing && ready === true ? { pairing: true, ...(mutual === true ? { mutual: true, ...(native===true && this.native?.enabled() ? {native:true} : {}) } : {}) } : {}) } : {}),
+        }));
+      this._sessionView = { self: msg.self, instance: msg.instance, peers,
+        ...(maintenance ? { registration: msg.registration } : {}), ...(pairing ? { pairing: true } : {}) };
+      this.native?.recheck();
+      for (const [nonce, call] of this._sessionCalls) {
+        if (!this._knowsSessionPeer(call.id, call.instance)) this._finishSession(nonce, 'SESSION_OFFLINE');
+      }
+    } else if (msg.type === 'session-pair-result') {
+      this._finishPair(msg.nonce, msg.result);
+    } else if (msg.type === 'session-invoke') {
+      void this._serveSession(ws, msg);
+    } else if (msg.type === 'session-return') {
+      this._finishSession(msg.nonce, msg.error, msg.result);
+    }
+  }
+
   // ---------- 控制连接 ----------
   _connectCtl() {
     if (this.stopped) return;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/ctl`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca, rejectUnauthorized: true } : {}) });
+      ws = new this.WS(`${this.base}/__relay/ctl`, {
+        headers: { 'x-relay-token': this.token },
+        ...(this.base.startsWith('wss://') ? { rejectUnauthorized: true } : {}),
+        ...(this.wsOptions.ca ? { ca: this.wsOptions.ca } : {}),
+      });
     } catch (err) {
       this._ctlFail(err);
       return;
     }
     this.ctl = ws;
+    let sessionEnabled = false;
     // 服务端对「带了 token 但服务端已不认识」返回 403（token-revoked）：
     // 密钥已被删除/轮换，重试一万次也不会通 —— 立刻停止全部重连并把状态置为
     // token-revoked，UI 引导用户重新申请接入（enroll）。
@@ -204,6 +392,7 @@ export class RelayClient {
     ws.on('unexpected-response', (_req, res) => {
       const status = res?.statusCode ?? 0;
       res.resume?.();
+      if (ws !== this.ctl) return;
       if (status === 403) {
         this.log('relay: token rejected by server (403 token-revoked) — stopping all retries');
         this._markTokenRevoked();
@@ -213,6 +402,7 @@ export class RelayClient {
       try { ws.terminate(); } catch { /* 忽略 */ }
     });
     ws.on('open', () => {
+      if (ws !== this.ctl) return;
       this.ctlAttempt = 0;
       this.attempts = 0;
       this.nextRetryAt = null;
@@ -238,11 +428,24 @@ export class RelayClient {
       }
     });
     ws.on('message', (raw, isBinary) => {
-      if (isBinary) return;
+      if (isBinary || ws !== this.ctl || this.stopped) return;
       let msg;
       try { msg = JSON.parse(String(raw)); } catch { return; }
+      if (typeof msg?.type !== 'string') return;
+      if (sessionEnabled && msg.type.startsWith('session-')) return this._receiveSession(ws, msg);
       if (msg.type === 'pong') this.lastPong = Date.now();
-      else if (msg.type === 'hello') this.server = { ...(this.server ?? {}), name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client, portal: msg.portal === true };
+      else if (msg.type === 'hello') {
+        this.server = { ...(this.server ?? {}), name: msg.server, protocol: msg.protocol, pool: msg.pool, client: msg.client, portal: msg.portal === true };
+        if (this.onSessionRequest && msg.sessionLink === 1) {
+          sessionEnabled = true;
+          try {
+            ws.send(JSON.stringify({ type: 'session-enable', version: 1,
+              ...(this.native?.enabled() ? { native: 1 } : {}),
+              ...(this._maintenanceVersion ? { maintenance: 1, pairing: 1, pluginVersion: this._maintenanceVersion } : {}),
+            }));
+          } catch { /* disconnect */ }
+        }
+      }
       else if (msg.type === 'stats') this.server = { ...this.server, phone: msg.phone, idle: msg.idle, uptime: msg.uptime };
       else if (msg.type === 'peers') {
         // 在线机器清单（服务端广播）。只含公开身份：id/name/hostname/os/online。
@@ -278,7 +481,7 @@ export class RelayClient {
     const drop = (err) => this._ctlFail(err ?? new Error('control connection lost'));
     // once 守卫：close 与 error 对同一连接可能各触发一次，_ctlFail 只能跑一次
     let ctlDead = false;
-    const dropOnce = (err) => { if (ctlDead) return; ctlDead = true; drop(err); };
+    const dropOnce = (err) => { if (ctlDead || this.ctl !== ws) return; ctlDead = true; drop(err); };
     ws.on('close', () => dropOnce());
     ws.on('error', dropOnce);
   }
@@ -289,6 +492,7 @@ export class RelayClient {
     this.pingTimer = null;
     try { this.ctl?.removeAllListeners?.(); this.ctl?.close(); } catch { /* 忽略 */ }
     this.ctl = null;
+    this._resetSessions();
     for (const ws of [...this.pool]) { try { ws.close(); } catch { /* 忽略 */ } }
     // 池连接自己有退避重连；这里只管控制连接
     this.ctlAttempt += 1;
@@ -316,6 +520,7 @@ export class RelayClient {
     this.pingTimer = null;
     try { this.ctl?.close(); } catch { /* 忽略 */ }
     this.ctl = null;
+    this._resetSessions();
     for (const ws of [...this.pool]) { try { ws.close(); } catch { /* 忽略 */ } }
     this.pool.clear();
     this.dataInflight = 0;
@@ -350,7 +555,7 @@ export class RelayClient {
     this.dataInflight++;
     let ws;
     try {
-      ws = new this.WS(`${this.base}/__relay/data`, { headers: { 'x-relay-token': this.token }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca, rejectUnauthorized: true } : {}) });
+      ws = new this.WS(`${this.base}/__relay/data`, { headers: { 'x-relay-token': this.token, ...(this.native?.enabled() ? {'x-relay-native':'1'} : {}) }, ...(this.wsOptions.ca ? { ca: this.wsOptions.ca, rejectUnauthorized: true } : {}) });
     } catch {
       this.dataInflight--;
       this.dataAttempt++;
@@ -376,14 +581,21 @@ export class RelayClient {
       this.dataInflight--;
     });
 
-    ws.on('message', (raw, isBinary) => {
+    const bind = (raw, isBinary) => {
       // 首帧文本 = 绑定帧 {bind: connId}；其后二进制 = 手机字节
       if (!isBinary) {
         let msg;
         try { msg = JSON.parse(String(raw)); } catch { return; }
-        if (typeof msg.bind === 'number') {
+        if (typeof msg.bind === 'number' && !ws._consumed) {
           ws._consumed = true; // 该连接已被占用，close 时不再补池（这里马上补新）
           this._connectData();
+          if ('native' in msg) {
+            ws.off('message',bind);
+            try {
+              if (!this.native?.enabled() || !this.native.accept(ws,msg.native)) ws.terminate();
+            } catch { ws.terminate(); }
+            return;
+          }
           this._bindLocal(ws, msg.bind);
         }
         return;
@@ -394,7 +606,8 @@ export class RelayClient {
       } else {
         (ws._pending ??= []).push(raw);
       }
-    });
+    };
+    ws.on('message',bind);
 
     // once 守卫：error 与 close 各触发一次，drop 逻辑只能跑一次（红线 #1）
     let dead = false;

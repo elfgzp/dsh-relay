@@ -28,6 +28,11 @@ let client;    // RelayClient
 before(async () => {
   // stub DSH web：/ 返回 HTML（验证 polyfill 注入），/api/json 返回 JSON，/ws 回 101
   stub = http.createServer((req, res) => {
+    // DSH 本身不提供中继入口。
+    if (req.url?.split('?')[0] === '/_/') {
+      res.writeHead(404).end();
+      return;
+    }
     if (req.url === '/api/json') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ upstream: 'stub', host: req.headers.host }));
@@ -178,6 +183,38 @@ describe('dsh-relay 端到端', () => {
     assert.equal(parsed.upstream, 'stub');
     assert.equal(parsed.host, `127.0.0.1:${stubPort}`);
     phone.close();
+  });
+
+  test('复用已分配给 DSH 的连接切机时，重连后由中继处理门户', async (t) => {
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    t.after(() => agent.destroy());
+    const get = (path, cookie = '') => new Promise((resolve, reject) => {
+      const req = http.get({
+        host: '127.0.0.1', port: PORT_RELAY, path, agent, headers: { host: HOST, cookie },
+      }, (res) => {
+        res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, reused: req.reusedSocket }));
+        res.resume();
+      });
+      req.on('error', reject);
+    });
+
+    const login = await get(`/?token=${PIN}`);
+    assert.equal(login.status, 200);
+    const cookie = login.headers['set-cookie'][0].split(';')[0];
+    const path = '/_/?pick=default';
+    const retry = await get(path, cookie);
+    assert.equal(retry.reused, true);
+    assert.equal(retry.status, 307);
+    assert.equal(retry.headers.location, path);
+    assert.equal(retry.headers.connection, 'close');
+    assert.equal(retry.headers['cache-control'], 'no-store');
+
+    const portal = await get(retry.headers.location, cookie);
+    assert.equal(portal.reused, false);
+    assert.equal(portal.status, 303);
+    assert.equal(portal.headers.location, '/');
+    assert.match(portal.headers['set-cookie'][0], /^dsh_relay_route=default;/);
   });
 
   test('错误 PIN 的 ?token= → 401', async () => {

@@ -1,21 +1,33 @@
-# dsh-relay-server
+# DSH Relay Server
 
-[dsh-relay](https://github.com/elfgzp/dsh-relay) 的自建中继服务端：单端口 TLS 中继，
-把家里电脑上的 DSH 安全地暴露给手机，中间人是你自己。功能对比与两种接入方式见
-[主 README](../../README.md)；不需要多机管理、只想复用已有 frp 等隧道的话，
-无需部署本服务端，见[外接隧道指南](../../docs/tunnel.md)。
+多台电脑在工作区互访时，共用一台能直接处理 HTTPS 的中继。以下命令在服务器上运行。手机只需局域网扫码时，可直接[安装插件](../../README.md)。
 
-```bash
-openssl rand -hex 24          # 生成 token
-cp .env.example .env          # 填入 RELAY_TOKEN
-mkdir certs                   # 放入 fullchain.pem / privkey.pem（签发见 docs/deploy-nas.md）
-docker compose up -d
-curl -k https://127.0.0.1:8443/__relay/status   # {"ok":true,...} 即成功
+## Quick start · 创建中继
+
+Use Node.js 22 or later. Run these commands on a trusted server. Put a valid certificate chain and private key for your own hostname in the two paths below. Only the service account should have access to the key and the data directory. Restrict network access during setup.
+
+准备 Node.js 22 或更高版本、OpenSSL 和匹配域名的可信证书。在受信任的服务器上以专用普通用户执行。首次部署先限制网络访问范围。
+
+```sh
+git clone --branch v0.8.0 --depth 1 https://github.com/elfgzp/dsh-relay.git
+cd dsh-relay/packages/server
+npm install --omit=dev --ignore-scripts --no-package-lock
+umask 077
+mkdir -p certs data
+test -e data/clients.json || printf '[]\n' > data/clients.json
+test -e data/admin-password || openssl rand -hex 24 > data/admin-password
 ```
 
-环境变量：`RELAY_TOKEN`（或 `RELAY_TOKEN_FILE`，Docker secrets；多客户端用
-`RELAY_CLIENTS_FILE` 注册表）、`RELAY_PORT`（默认 8443）、
-`RELAY_TLS_CERT` / `RELAY_TLS_KEY`（缺省则退化为无 TLS——仅限本机调试）。
+把证书链放到 `certs/fullchain.pem`、私钥放到 `certs/privkey.pem`。确认上面的文件都已准备好，再启动中继。不要把密码、注册表、私钥或服务日志发到群里。
 
-详细部署（TLS 证书 / DDNS / 端口转发 / nginx 反代）见仓库
-[docs/deploy-nas.md](../../docs/deploy-nas.md)，协议见 [docs/protocol.md](../../docs/protocol.md)。
+```sh
+RELAY_CLIENTS_FILE=data/clients.json \
+RELAY_ADMIN_PASSWORD_FILE=data/admin-password \
+RELAY_TLS_CERT=certs/fullchain.pem \
+RELAY_TLS_KEY=certs/privkey.pem \
+node src/server.mjs
+```
+
+Use your own hostname in place of `relay.example.com`. Visit `https://relay.example.com:8443/__relay/status` and check for `"ok":true`. The admin console at `/__relay/admin` uses the password stored in `data/admin-password`. Protect the data directory across restarts. Verify the enrollment fingerprint on each machine before approving. [Pair devices](../../README.en.md#pair-two-computers)
+
+以上命令在前台运行，默认监听 8443。将示例域名换成自己的域名，检查状态页后再打开管理台。初始密码在本机的 `data/admin-password` 文件。旧版升级、备份、Docker 运行方法见[部署指南](../../docs/deploy-nas.md)。[连接两台电脑](../../README.md#连接两台电脑)

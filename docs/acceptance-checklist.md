@@ -7,11 +7,11 @@
 
 ## A. 服务端
 
-- [ ] `curl -k http://127.0.0.1:8443/__relay/status` → `{"ok":true,...}`（TLS 部署用 `curl -k https://...`）
+- [ ] `curl https://relay.example.com:8443/__relay/status` → `{"ok":true,...}`（替换成你的域名）
 - [ ] `docker compose logs relay` 出现 `listening on ...`，无报错循环
-- [ ] 管理台 `http://<服务端>:8443/__relay/admin` 可登录（初始密码看 `docker compose logs relay | grep "admin password"`）
+- [ ] 管理台 `https://<服务端>:8443/__relay/admin` 可登录（密码由管理员保存在 `data/admin-password`）
 - [ ] 已在管理台修改默认管理密码
-- [ ] TLS：`RELAY_TLS_CERT/RELAY_TLS_KEY` 已配置（或确认反代终止 TLS）
+- [ ] TLS：`RELAY_TLS_CERT/RELAY_TLS_KEY` 已配置，多端会话需中继自身处理 TLS
 
 ## A′. 隧道模式（外接隧道部署适用）
 
@@ -25,7 +25,7 @@
 ## B. 插件（电脑侧）
 
 - [ ] 设置页出现「DSH Relay」，局域网二维码可见
-- [ ] 一键接入提交申请后，管理台「待审批」出现该机器且身份档案（主机名/OS/MAC/IP）正确
+- [ ] 一键接入提交申请后，管理台「待审批」出现该机器，核对完整申请指纹
 - [ ] 批准后插件状态自动变「已连接服务端」，无需手动填密钥串
 - [ ] 服务端 `docker compose logs relay` 出现 `plugin control connected (client=...)`
 - [ ] **重启 dsh web 再观察一轮**：中继自动恢复（不点任何按钮）
@@ -47,6 +47,6 @@
 ## E. 安全
 
 - [ ] 服务端密钥串未出现在任何聊天记录/截屏/代码仓库里
-- [ ] 访问密码未分享给不需要的人（二维码 = 钥匙）
+- [ ] 访问密码未分享给不需要的人，设备码仅用于可信设备
 - [ ] 管理台已限制内网访问（反代 deny 规则或防火墙）
 - [ ] 路由器只转发了必要端口（443 或反代端口），NAS 管理界面未暴露公网

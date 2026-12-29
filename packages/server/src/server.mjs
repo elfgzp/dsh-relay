@@ -14,8 +14,9 @@ import tls from 'node:tls';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, fsyncSync, unlinkSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
+import { createPairing } from './pairing.mjs';
 
 const PKG_VERSION = (() => {
   try {
@@ -57,6 +58,12 @@ export function normalizeClients(raw) {
   const seenId = new Set();
   const seenToken = new Set();
   const seenDomain = new Set();
+  // Registration is visible to other maintenance peers. Never reuse credentials.
+  const seenRegistration = new Set();
+  for (const entry of raw) {
+    seenRegistration.add(String(entry?.token ?? '').trim());
+    if (Array.isArray(entry?.grace)) for (const pair of entry.grace) seenRegistration.add(pair?.[0]);
+  }
   return raw.map((c, i) => {
     const id = String(c?.id ?? '').trim();
     const token = String(c?.token ?? '').trim();
@@ -72,6 +79,11 @@ export function normalizeClients(raw) {
     }
     seenId.add(id); seenToken.add(token);
     const out = { id, token, domain, name };
+    if (typeof c.registration === 'string' && /^[0-9a-f]{32}$/.test(c.registration)
+        && !seenRegistration.has(c.registration)) {
+      out.registration = c.registration;
+      seenRegistration.add(c.registration);
+    }
     if (Number.isFinite(c?.issuedAt)) out.issuedAt = c.issuedAt; // 密钥签发时间（自动轮换用）
     // 旧 token 宽限期（重启后恢复，避免插件拿旧 token 被永久 401）
     if (Array.isArray(c?.grace)) {
@@ -85,24 +97,212 @@ export function normalizeClients(raw) {
 
 /** 从配置装配注册表：clients > clientsFile > 单 token 兼容。 */
 function loadClients(cfg) {
-  if (Array.isArray(cfg.clients)) return normalizeClients(cfg.clients);
+  if (Array.isArray(cfg.clients)) return { registry: normalizeClients(cfg.clients), metadata: {} };
   if (cfg.clientsFile) {
     const raw = JSON.parse(readFileSync(cfg.clientsFile, 'utf8'));
-    const list = raw.clients ?? raw;
+    const { clients: list, ...metadata } = Array.isArray(raw) ? { clients: raw } : raw;
     // 准入模式允许空注册表引导启动（等第一批客户端申请进来）
-    if (Array.isArray(list) && list.length === 0) return [];
-    return normalizeClients(list);
+    return { registry: Array.isArray(list) && !list.length ? [] : normalizeClients(list), metadata };
   }
   const token = cfg.token || (() => {
     try { return readFileSync(cfg.tokenFile, 'utf8').trim(); } catch { return ''; }
   })();
   if (!token) throw new Error('未配置任何客户端（RELAY_CLIENTS_FILE / RELAY_TOKEN）——拒绝明文裸奔启动');
-  return normalizeClients([{ id: 'default', token }]);
+  return { registry: normalizeClients([{ id: 'default', token }]), metadata: {} };
+}
+
+// Session messages share the authenticated control link, never the HTTP route or data pool.
+// Only the two control sockets and an opaque ticket are retained while a call is in flight.
+function createSessionRouter(options) {
+  const links = new Map();
+  const calls = new Map();
+  const operations = new Set(['catalog', 'list', 'create', 'read', 'send', 'cancel']);
+  const noticeTimes = new WeakMap(); // Host objects survive reconnects but not deregistration.
+  function allowNotice(source, target, op) {
+    let targets = noticeTimes.get(source.host);
+    if (!targets) noticeTimes.set(source.host, targets = new WeakMap());
+    let last = targets.get(target.host);
+    if (!last) targets.set(target.host, last = new Map());
+    const now = Date.now();
+    if (now - (last.get(op) ?? -Infinity) < 60_000) return false;
+    last.set(op, now);
+    return true;
+  }
+  const fresh = () => crypto.randomBytes(16).toString('hex');
+  const current = link => link && links.get(link.id) === link
+    && link.host.ctl === link.ws && link.ws.readyState === WebSocket.OPEN;
+
+  function send(link, frame) {
+    if (!current(link) || link.ws.bufferedAmount > 2 * 1024 * 1024) return false;
+    try { link.ws.send(JSON.stringify(frame)); return true; } catch { return false; }
+  }
+
+  const pairing = createPairing({
+    ...options, online: id => {
+      const peer = links.get(id);
+      return !!(peer?.pairing && current(peer));
+    },
+  });
+  const mutual = (a, b) => a.pairing && b.pairing && pairing.paired(a.host, b.host);
+  const nativePair = (a, b) => current(a) && current(b) && a.native && b.native && mutual(a, b);
+
+  // Pin both live controls. A new connection with the same id cannot inherit a stream.
+  function nativeRoute(host, headers) {
+    const source = links.get(host.id);
+    const target = links.get(headers['x-relay-target']);
+    if (!nativePair(source, target) || source.host !== host ||
+        source.instance !== headers['x-relay-instance'] ||
+        target.instance !== headers['x-relay-target-instance']) return null;
+    return { source, target, valid: () => nativePair(source, target) };
+  }
+
+  function disableNative(host) {
+    const link = links.get(host.id);
+    if (link?.host === host && link.native) {
+      link.native = false;
+      publish();
+    }
+  }
+
+  function publish() {
+    options.revalidateNative();
+    const online = [...links.values()].filter(current);
+    for (const link of online) {
+      const sent = send(link, {
+        type: 'session-peers', self: link.id, instance: link.instance,
+        ...(link.maintenance ? { registration: link.host.registration } : {}),
+        ...(link.pairing ? { pairing: 1 } : {}),
+        peers: online.filter(p => p !== link).map(p => ({
+          id: p.id, instance: p.instance,
+          ...(link.maintenance && p.maintenance
+            ? { registration: p.host.registration, maintenance: true, version: p.version } : {}),
+          ...(link.pairing && p.pairing ? { pairing: true } : {}),
+          ...(mutual(link, p) ? { mutual: true } : {}),
+          ...(nativePair(link, p) ? { native: true } : {}),
+        })),
+      });
+      // Never let a congested link continue using a stale policy snapshot.
+      if (!sent) link.ws.terminate();
+    }
+  }
+
+  function finish(ticket, reply) {
+    const call = calls.get(ticket);
+    if (!call) return;
+    clearTimeout(call.timer);
+    calls.delete(ticket);
+    if (reply) send(call.source, { type: 'session-return', nonce: call.nonce, ...reply });
+  }
+
+  function detach(host) {
+    const link = links.get(host.id);
+    if (!link || link.host !== host || link.ws !== host.ctl) return;
+    links.delete(link.id);
+    pairing.disconnect(host);
+    for (const [ticket, call] of calls) {
+      if (call.source === link) finish(ticket);
+      else if (call.target === link) finish(ticket, { error: 'SESSION_OFFLINE' });
+    }
+    publish();
+  }
+
+  function request(source, { id, instance, nonce, body }) {
+    if (typeof nonce !== 'string' || !/^[0-9a-f]{32}$/.test(nonce)) return;
+    const fail = error => send(source, { type: 'session-return', nonce, error });
+    const target = links.get(id);
+    if (!current(target) || source === target || target.instance !== instance) return fail('SESSION_OFFLINE');
+    const notice = body?.op === 'updateNotice' || body?.op === 'accessRequest';
+    if (notice) {
+      if (!source.maintenance || !target.maintenance || Object.keys(body).length !== 1) return fail('SESSION_INVALID');
+    } else if (!operations.has(body?.op)) return fail('SESSION_INVALID');
+    if (Buffer.byteLength(JSON.stringify(body)) > 16 * 1024) return fail('SESSION_TOO_LARGE');
+    let outbound = 0, inbound = 0;
+    for (const call of calls.values()) {
+      if (call.source === source) {
+        if (call.nonce === nonce) return;
+        outbound++;
+      }
+      if (call.target === target) inbound++;
+    }
+    if (outbound >= 8 || inbound >= 8 || calls.size >= 256) return fail('SESSION_BUSY');
+    if (notice && !allowNotice(source, target, body.op)) return fail('SESSION_BUSY');
+    // Use a relay-generated ticket, independent of any caller-supplied identifiers.
+    const ticket = fresh();
+    const timer = setTimeout(() => finish(ticket, { error: 'SESSION_TIMEOUT' }), 30_000);
+    timer.unref?.();
+    calls.set(ticket, { source, target, nonce, timer, mutual: mutual(source, target) && !notice });
+    if (!send(target, {
+      type: 'session-invoke', ticket, toInstance: target.instance,
+      from: source.id, instance: source.instance, body,
+    })) finish(ticket, { error: 'SESSION_BUSY' });
+  }
+
+  function receive(host, ws, msg, nativeAllowed) {
+    if (host.ctl !== ws || ws.readyState !== WebSocket.OPEN) return;
+    const link = links.get(host.id);
+    if (!link && msg.type === 'session-enable' && msg.version === 1) {
+      const version = msg.pluginVersion;
+      const maintenance = msg.maintenance === 1 && typeof version === 'string' && version.length <= 64
+        && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version);
+      links.set(host.id, { host, ws, id: host.id, instance: fresh(), maintenance,
+        native: nativeAllowed && maintenance && msg.pairing === 1 && msg.native === 1,
+        pairing: maintenance && msg.pairing === 1, version: maintenance ? version : '' });
+      publish();
+      return;
+    }
+    if (!current(link) || link.ws !== ws) return;
+    if (msg.type === 'session-pair') {
+      if (!link.pairing || typeof msg.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(msg.nonce)) return;
+      const req = msg.request;
+      let result = { ok: false, code: 'INVALID' };
+      const fields = req?.op === 'connect' ? ['op', 'code', 'target'] :
+        req?.op === 'unpair' ? ['op', 'target', 'registration'] : ['op'];
+      if (['generate', 'status', 'connect', 'cancel', 'unpair'].includes(req?.op)
+          && Object.keys(req).every(k => fields.includes(k)) && Buffer.byteLength(JSON.stringify(req)) <= 1024) {
+        try { result = pairing.handle(host, req); }
+        catch { result = { ok: false, code: 'UNAVAILABLE' }; }
+      }
+      send(link, { type: 'session-pair-result', nonce: msg.nonce, result });
+      return;
+    }
+    if (msg.type === 'session-request') return request(link, msg);
+    if (msg.type === 'session-abandon') {
+      for (const [ticket, call] of calls) {
+        if (call.source === link && call.nonce === msg.nonce) finish(ticket);
+      }
+      return;
+    }
+    if (msg.type !== 'session-reply') return;
+    const { ticket, result, error } = msg;
+    if (calls.get(ticket)?.target !== link) return;
+    if (['SESSION_BUSY', 'SESSION_TOO_LARGE', 'SESSION_HANDLER_FAILED', 'SESSION_INVALID'].includes(error)) {
+      return finish(ticket, { error });
+    }
+    if (result && Buffer.byteLength(JSON.stringify(result)) > 256 * 1024) return finish(ticket, { error: 'SESSION_TOO_LARGE' });
+    if (result?.ok === true && Object.hasOwn(result, 'value')) {
+      return finish(ticket, { result: { ok: true, value: result.value } });
+    }
+    if (result?.ok === false && typeof result.code === 'string' && result.code.length <= 128) {
+      return finish(ticket, { result: { ok: false, code: result.code } });
+    }
+    finish(ticket, { error: 'SESSION_INVALID' });
+  }
+
+  function policyChanged() {
+    publish();
+    for (const [ticket, call] of calls) {
+      if (call.mutual && !mutual(call.source, call.target)) finish(ticket, { error: 'SESSION_OFFLINE' });
+    }
+  }
+  return { receive, detach, policyChanged, nativeRoute, disableNative, disconnect: host => pairing.disconnect(host) };
 }
 
 export function createRelayServer(overrides = {}) {
+  // Preserve the verified outer transport across the loopback HTTP bridge.
+  const sessionBridges = new Set();
   const cfg = { ...defaults, ...overrides };
-  const registry = loadClients(cfg);
+  const { registry, metadata } = loadClients(cfg);
+
 
   // ---------- 运行状态 ----------
   /** @type {Map<string,{id,token,domain,issuedAt,startedAt,connIdSeq,ctl,phoneConns,idleData,clientIp,identity,graceTokens}>} */
@@ -110,6 +310,8 @@ export function createRelayServer(overrides = {}) {
   for (const c of registry) {
     sessions.set(c.id, {
       ...c,
+      // No startup migration. A normal registry update persists missing generations.
+      registration: c.registration ?? crypto.randomBytes(16).toString('hex'),
       issuedAt: c.issuedAt ?? Date.now(),
       startedAt: Date.now(),
       connIdSeq: 0,
@@ -129,6 +331,35 @@ export function createRelayServer(overrides = {}) {
   // registry 与 session 保持同一对象：轮换/改名即原地更新
   registry.length = 0;
   registry.push(...sessions.values());
+  function registeredPairs(pairs) {
+    if (!Array.isArray(pairs)) return [];
+    const ids = new Set(registry.map(c => c.registration));
+    return pairs.filter(edge => Array.isArray(edge) && edge.length === 2 && edge[0] !== edge[1]
+      && ids.has(edge[0]) && ids.has(edge[1]));
+  }
+  let sessionPairs = registeredPairs(metadata.sessionPairs ?? cfg.sessionPairs);
+  function commitPairs(next) {
+    // Dropping an edge (including via admin removal) invalidates both ends'
+    // outstanding codes and transient connection confirmations.
+    const kept = new Set(next.map(edge => edge.join(':')));
+    const affected = new Set(sessionPairs.filter(edge => !kept.has(edge.join(':'))).flat());
+    sessionPairs = next;
+    for (const host of registry) if (affected.has(host.registration)) sessionRouter.disconnect(host);
+  }
+  function savePairs(next) {
+    if (cfg.clientsFile) persistClients(next);
+    else commitPairs(registeredPairs(next));
+    sessionRouter.policyChanged();
+  }
+  const nativeControls = new WeakSet();
+  const nativeData = new WeakMap();
+  const nativeChannels = new Set();
+  const sessionRouter = createSessionRouter({
+    registry: () => registry, pairs: () => sessionPairs, save: savePairs,
+    revalidateNative() {
+      for (const channel of nativeChannels) if (!channel.valid()) channel.abort();
+    },
+  });
   const state = {
     startedAt: Date.now(),
     httpPort: null, // 内部 http server（插件 WS upgrade）端口
@@ -281,6 +512,9 @@ export function createRelayServer(overrides = {}) {
     const old = s.token;
     const token = crypto.randomBytes(24).toString('hex');
     s.token = token;
+    nativeControls.delete(s.ctl);
+    sessionRouter.disableNative(s);
+    for (const data of s.idleData) nativeData.delete(data);
     s.issuedAt = Date.now();
     if (!tokenEqual(old, token)) {
       s.graceTokens.set(old, Date.now() + GRACE_MS);
@@ -363,6 +597,7 @@ export function createRelayServer(overrides = {}) {
 
   /** 关闭某客户端的全部连接（页面删除客户端时调用）。 */
   function closeSession(s) {
+    sessionRouter.detach(s);
     try { s.ctl?.close(1001, 'client removed'); } catch { /* 忽略 */ }
     for (const conn of [...s.phoneConns.values()]) {
       try { conn.ws.close(1001, 'client removed'); } catch { /* 忽略 */ }
@@ -392,6 +627,7 @@ export function createRelayServer(overrides = {}) {
       } else {
         sessions.set(c.id, {
           ...c,
+          registration: c.registration ?? crypto.randomBytes(16).toString('hex'),
           issuedAt: c.issuedAt ?? Date.now(),
           startedAt: Date.now(),
           connIdSeq: 0,
@@ -411,19 +647,21 @@ export function createRelayServer(overrides = {}) {
   }
 
   /** 注册表原子回写（tmp + rename）。仅在 clientsFile 模式下可用。 */
-  function persistClients() {
+  function persistClients(next = sessionPairs) {
+    const pairs = registeredPairs(next);
     if (!cfg.clientsFile) throw new Error('注册表不可持久化（未配置 RELAY_CLIENTS_FILE）');
     const body = JSON.stringify({
+      ...metadata, sessionPairs: pairs,
       clients: registry.map((c) => ({
-        id: c.id, token: c.token, issuedAt: c.issuedAt,
+        id: c.id, token: c.token, issuedAt: c.issuedAt, registration: c.registration,
         ...(c.domain ? { domain: c.domain } : {}),
         ...(c.name ? { name: c.name } : {}),
         // 旧 token 宽限期一并落盘，保证宿主重启后仍能认出插件手上的旧 token
         ...(c.graceTokens?.size ? { grace: [...c.graceTokens.entries()] } : {}),
       })),
     }, null, 2);
-    writeFileSync(`${cfg.clientsFile}.tmp`, `${body}\n`, { mode: 0o600 });
-    renameSync(`${cfg.clientsFile}.tmp`, cfg.clientsFile);
+    writeRegistryFile(cfg.clientsFile, body);
+    commitPairs(pairs);
   }
 
   // 登录失败限速（与插件 token 限速独立）
@@ -474,7 +712,8 @@ export function createRelayServer(overrides = {}) {
     try { return JSON.parse(text || '{}'); } catch { return null; }
   }
   function cloneRegistry() {
-    return registry.map((c) => ({ id: c.id, token: c.token, domain: c.domain, name: c.name, issuedAt: c.issuedAt }));
+    return registry.map((c) => ({ id: c.id, token: c.token, domain: c.domain, name: c.name, issuedAt: c.issuedAt,
+      registration: c.registration, grace: [...c.graceTokens] }));
   }
 
   async function adminRequest(req, res) {
@@ -569,6 +808,8 @@ export function createRelayServer(overrides = {}) {
           return {
             id: c.id,
             name: c.name || '',
+            paired: registry.filter(other => other !== c && sessionPairs.some(edge =>
+              edge.includes(c.registration) && edge.includes(other.registration))).map(other => other.id),
             domain: c.domain,
             connected: ok,
             degraded,
@@ -711,6 +952,20 @@ export function createRelayServer(overrides = {}) {
       json(res, 200, { ok: true, token }); // token 只在这里完整返回一次
       return;
     }
+    if (p === '/__relay/admin/api/clients/unpair' && req.method === 'POST') {
+      if (!adminMutable) { json(res, 400, { ok: false, error: 'not-mutable' }); return; }
+      const body = parseJsonSafe(await readBody(req));
+      const client = sessions.get(body?.id);
+      if (!client) { json(res, 404, { ok: false, error: 'no-such-client' }); return; }
+      if (body.issuedAt !== undefined && body.issuedAt !== client.issuedAt) {
+        json(res, 409, { ok: false, error: 'stale-client' }); return;
+      }
+      try { savePairs(sessionPairs.filter(edge => !edge.includes(client.registration))); }
+      catch { json(res, 500, { ok: false, error: 'persist-failed' }); return; }
+      pushEvent('clients', `管理员已将「${client.id}」移出会话配对`);
+      json(res, 200, { ok: true });
+      return;
+    }
     if (p === '/__relay/admin/api/clients/domain' && req.method === 'POST') {
       if (!adminMutable) { json(res, 400, { ok: false, error: 'not-mutable', message: '需以 RELAY_CLIENTS_FILE 方式启动才能修改域名' }); return; }
       const body = parseJsonSafe(await readBody(req));
@@ -823,7 +1078,11 @@ export function createRelayServer(overrides = {}) {
   // ---------- 插件通道（WS） ----------
   const wss = new WebSocketServer({ noServer: true });
 
-  function onControl(s, ws, ip, usedGrace = false) {
+  const controlWss = new WebSocketServer({ noServer: true, maxPayload: 260 * 1024 });
+  const nativeWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+
+  function onControl(s, ws, ip, usedGrace, sessionCapable) {
+    sessionRouter.detach(s);
     log(`plugin control connected (client=${s.id})`);
     s.clientIp = ip;
     pushEvent('connect', `客户端 ${s.id} 已连接（${ip}）`);
@@ -831,7 +1090,20 @@ export function createRelayServer(overrides = {}) {
       try { s.ctl.close(4000, 'replaced'); } catch { /* 忽略 */ }
     }
     s.ctl = ws;
-    ws.send(JSON.stringify({ type: 'hello', server: `dsh-relay-server/${PKG_VERSION}`, protocol: 1, client: s.id, pool: settings.poolHint, portal: true }));
+    if (sessionCapable && !usedGrace) nativeControls.add(ws);
+    // The plugin opens its initial pool in parallel with the control. Bind
+    // early sockets once, replacing stale pool entries on a control change.
+    for (const data of s.idleData) {
+      const owner = nativeData.get(data);
+      if (!owner) continue;
+      if (!owner.ctl) owner.ctl = ws;
+      else if (owner.ctl !== ws) {
+        nativeData.delete(data);
+        data.close(1001, 'control changed');
+      }
+    }
+    ws.send(JSON.stringify({ type: 'hello', server: `dsh-relay-server/${PKG_VERSION}`, protocol: 1, client: s.id, pool: settings.poolHint, portal: true,
+      ...(sessionCapable ? { sessionLink: 1 } : {}) }));
     // hello 之后立刻补一帧 peers（在线机器清单）——只含公开身份，不含 token/PIN/domain
     broadcastPeers();
     // 客户端还在用旧 token（轮换推送丢了）：立刻补发新密钥，形成闭环
@@ -839,7 +1111,7 @@ export function createRelayServer(overrides = {}) {
     ctlSend(s, { type: 'stats', ...clientStats(s) });
 
     ws.on('message', (raw, isBinary) => {
-      if (isBinary) return;
+      if (isBinary || ws !== s.ctl) return;
       let msg;
       try { msg = JSON.parse(String(raw)); } catch { return; }
       if (msg?.type === 'ping') ws.send(JSON.stringify({ type: 'pong', t: msg.t ?? 0 }));
@@ -849,6 +1121,9 @@ export function createRelayServer(overrides = {}) {
         const changed = JSON.stringify(next ?? null) !== JSON.stringify(s.identity ?? null);
         s.identity = next ?? s.identity;
         if (changed) broadcastPeers();
+      } else if (sessionCapable && typeof msg?.type === 'string' && msg.type.startsWith('session-')) {
+        // No raw frame forwarding or exception text on this channel.
+        try { sessionRouter.receive(s, ws, msg, nativeControls.has(ws)); } catch { ws.close(1008, 'invalid session message'); }
       }
       alive = Date.now(); // 任何入站消息都算存活证据
     });
@@ -883,6 +1158,7 @@ export function createRelayServer(overrides = {}) {
         log(`plugin control stale drop ignored (client=${s.id})`);
         return;
       }
+      sessionRouter.detach(s);
       s.ctl = null;
       log(`plugin control lost (client=${s.id})`);
       pushEvent('disconnect', `客户端 ${s.id} 连接断开`);
@@ -955,10 +1231,21 @@ export function createRelayServer(overrides = {}) {
     }
     const { s, usedGrace } = resolved;
 
+    const sessionCapable = socket.remoteAddress === '127.0.0.1' && sessionBridges.has(socket.remotePort);
     if (url === '/__relay/ctl') {
-      wss.handleUpgrade(req, socket, head, (ws) => onControl(s, ws, ip, usedGrace));
+      controlWss.handleUpgrade(req, socket, head, (ws) => onControl(s, ws, ip, usedGrace, sessionCapable));
     } else if (url === '/__relay/data') {
-      wss.handleUpgrade(req, socket, head, (ws) => onDataSocket(s, ws));
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        if (sessionCapable && !usedGrace && req.headers['x-relay-native'] === '1') {
+          nativeData.set(ws, { ctl: s.ctl });
+        }
+        onDataSocket(s, ws);
+      });
+    } else if (url === '/__relay/native') {
+      const route = sessionCapable && !usedGrace && sessionRouter.nativeRoute(s, req.headers);
+      if (!route) return replyRaw(socket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      if (!nativeCapacity(route)) return replyRaw(socket, 'HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      nativeWss.handleUpgrade(req, socket, head, ws => pipeNative(ws, route));
     } else {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -980,23 +1267,85 @@ export function createRelayServer(overrides = {}) {
   statsTimer.unref?.();
 
   // ---------- 数据面 ----------
-  async function bindDataConn(s) {
+  async function bindDataConn(s, channel = null) {
     const take = () => {
-      const ws = s.idleData.values().next().value;
-      if (!ws) return null;
-      s.idleData.delete(ws);
-      if (s.idleData.size === 0) s.idleEmptySince = Date.now(); // 池被取空，开始计空窗
-      return ws;
+      for (const ws of s.idleData) {
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        if (channel && nativeData.get(ws)?.ctl !== channel.target.ws) continue;
+        s.idleData.delete(ws);
+        if (s.idleData.size === 0) s.idleEmptySince = Date.now(); // 池被取空，开始计空窗
+        return ws;
+      }
+      return null;
     };
     let ws = take();
     if (ws) return ws;
     const deadline = Date.now() + cfg.bindWaitMs;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
+      if (channel && !nativeChannels.has(channel)) return null;
       ws = take();
       if (ws) return ws;
     }
     return null;
+  }
+
+  // Pending binds count too. Allow several concurrent panes, each with its
+  // own browser HTTP pool, without exhausting all other devices' capacity.
+  function nativeCapacity({ source, target }) {
+    if (nativeChannels.size >= 512) return false;
+    let outbound = 0, inbound = 0, pair = 0;
+    for (const c of nativeChannels) {
+      if (c.source === source) outbound++;
+      if (c.target === target) inbound++;
+      if (c.source === source && c.target === target) pair++;
+    }
+    return outbound < 96 && inbound < 96 && pair < 24;
+  }
+
+  // The bind and ready records are the only text frames. Neither the phone
+  // selector nor any caller-supplied identity is used for the target bind.
+  async function pipeNative(client, channel) {
+    const { source, target } = channel;
+    let data;
+    function end(force) {
+      if (!nativeChannels.delete(channel)) return;
+      for (const ws of [client, data]) {
+        if (!ws) continue;
+        if (force) ws.terminate();
+        else ws.close();
+      }
+    }
+    const abort = () => end(true);
+    channel.abort = abort;
+    nativeChannels.add(channel);
+    function forward(from, to, bytes, binary) {
+      if (!nativeChannels.has(channel)) return;
+      if (!binary || !channel.valid() || to?.readyState !== WebSocket.OPEN ||
+          bytes.length > 4 * 1024 * 1024 || to.bufferedAmount > 8 * 1024 * 1024) return abort();
+      to.send(bytes, { binary: true }, err => {
+        if (err) abort();
+        else if (from.isPaused && to.bufferedAmount < 128 * 1024) from.resume();
+      });
+      if (to.bufferedAmount > 512 * 1024) from.pause();
+    }
+    client.on('error', abort);
+    client.on('close', () => end(false));
+    client.on('message', (bytes, binary) => forward(client, data, bytes, binary));
+    try {
+      data = await bindDataConn(target.host, channel);
+      if (!nativeChannels.has(channel)) return data?.terminate();
+      if (!channel.valid() || data?.readyState !== WebSocket.OPEN ||
+          client.readyState !== WebSocket.OPEN) return abort();
+      data.on('error', abort);
+      data.on('close', () => end(false));
+      data.on('message', (bytes, binary) => forward(data, client, bytes, binary));
+      data.send(JSON.stringify({
+        bind: ++target.host.connIdSeq,
+        native: { from: source.id, instance: source.instance, toInstance: target.instance },
+      }));
+      client.send(JSON.stringify({ ready: 1 }));
+    } catch { abort(); }
   }
 
   // 短响应（status/503/421）：写完即收尾。必须兜住 error——
@@ -1017,6 +1366,7 @@ export function createRelayServer(overrides = {}) {
       const hadCtl = !!s.ctl;
       if (s.ctl) {
         log(`client ${s.id} has no usable data conn — marking control dead`);
+        sessionRouter.detach(s);
         try { s.ctl.terminate(); } catch { /* 忽略 */ }
         s.ctl = null;
       }
@@ -1297,6 +1647,14 @@ export function createRelayServer(overrides = {}) {
         // emit('connection') 注入的外部 socket，本地 TCP 桥接是可靠做法）
         if (state.httpPort == null) { socket.destroy(); return; }
         const up = net.connect(state.httpPort, '127.0.0.1');
+        if (socket.encrypted || (overrides.allowInsecureSessionTest === true
+          && cfg.host === '127.0.0.1' && socket.remoteAddress === '127.0.0.1')) {
+          up.once('connect', () => {
+            const port = up.localPort;
+            sessionBridges.add(port);
+            up.once('close', () => sessionBridges.delete(port));
+          });
+        }
         if (buf.length) up.write(buf);
         socket.pipe(up);
         up.pipe(socket);
@@ -1390,26 +1748,64 @@ export function createRelayServer(overrides = {}) {
 // ---------- CLI ----------
 const CLI_USAGE = `用法:
   node src/server.mjs                       启动服务（读环境变量）
+  node src/server.mjs init-registrations <file>  停服后为旧客户端补全永久授权所需的登记标识
   node src/server.mjs add-client <file> <id> [domain]
                                             向注册表文件添加客户端并生成 token
   node src/server.mjs list-clients <file>   列出注册表里的客户端`;
 
+function writeRegistryFile(file, body) {
+  const tmp = `${file}.${crypto.randomBytes(12).toString('hex')}.tmp`;
+  const fd = openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, `${body}\n`);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    renameSync(tmp, file);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* retain the write error */ }
+    throw err;
+  }
+}
+
 function readRegistryFile(file) {
   if (!existsSync(file)) return { clients: [] };
   const raw = JSON.parse(readFileSync(file, 'utf8'));
-  return { clients: Array.isArray(raw) ? raw : (raw.clients ?? []) };
+  return Array.isArray(raw) ? { clients: raw } : { ...raw, clients: raw.clients ?? [] };
 }
 
 async function cli(args) {
   const [cmd, ...rest] = args;
+  if (cmd === 'init-registrations') {
+    const [file] = rest;
+    if (!file || !existsSync(file)) throw new Error('Missing registry');
+    const original = readFileSync(file, 'utf8');
+    const raw = JSON.parse(original);
+    const entries = raw.clients ?? raw;
+    const checked = entries.length === 0 && Array.isArray(entries) ? [] : normalizeClients(entries);
+    let added = 0;
+    for (let i = 0; i < checked.length; i++) {
+      if (!checked[i].registration) {
+        entries[i].registration = crypto.randomBytes(16).toString('hex');
+        added++;
+      }
+    }
+    if (readFileSync(file, 'utf8') !== original) throw new Error('Registry changed during migration');
+    if (added) writeRegistryFile(file, JSON.stringify(raw, null, 2));
+    console.log('Initialized registrations:', added, 'of', checked.length);
+    return;
+  }
   if (cmd === 'add-client') {
     const [file, id, domain] = rest;
     if (!file || !id) { console.error(CLI_USAGE); process.exit(1); }
     const reg = readRegistryFile(file);
     const token = crypto.randomBytes(24).toString('hex');
     reg.clients.push({ id, token, ...(domain ? { domain } : {}) });
-    normalizeClients(reg.clients); // 先校验再落盘
-    writeFileSync(file, `${JSON.stringify(reg, null, 2)}\n`, { mode: 0o600 });
+    const checked = normalizeClients(reg.clients);
+    reg.clients.forEach((client, i) => {
+      client.registration = checked[i].registration ?? crypto.randomBytes(16).toString('hex');
+    });
+    writeRegistryFile(file, JSON.stringify(reg, null, 2));
     console.log(`client "${id}" added to ${file}`);
     console.log(`  token:  ${token}`);
     if (domain) console.log(`  domain: ${domain}`);

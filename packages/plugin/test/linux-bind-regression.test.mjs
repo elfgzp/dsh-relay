@@ -199,6 +199,8 @@ describe('Relay management requires an authenticated owner when DSH provides pee
   const owner = { principal: { kind: 'owner' } };
   const guest = { principal: { kind: 'guest' } };
   const managed = [
+    ['relay.session', { op: 'devices' }],
+    ['relay.session', { op: 'grant', confirm: true }],
     ['relay.enrollState', {}],
     ['relay.enroll', { redacted: true }],
     ['relay.enroll.cancel', { redacted: true }],

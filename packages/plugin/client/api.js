@@ -4,6 +4,7 @@ export const RELAY_RPC_CHANNEL = '/dsh-relay';
 export const RELAY_ENDPOINTS = Object.freeze({
   status: 'relay.status',
   peers: 'relay.peers',
+  session: 'relay.session',
   relayStart: 'relay.start',
   relayStop: 'relay.stop',
   relaySetConfig: 'relay.setConfig',
@@ -80,6 +81,8 @@ export function redactStatus(s) {
     publicPinCustom: s?.publicPinCustom === true,
     lanPinCustom: s?.lanPinCustom === true,
     enroll: s?.enroll ?? { phase: 'idle', detail: '' },
+    sessionDevices: Array.isArray(s?.sessionDevices)
+      ? s.sessionDevices.filter(id => typeof id === 'string') : null,
     peers: rawPeers.map((p) => ({
       id: typeof p?.id === 'string' ? p.id : '',
       name: typeof p?.name === 'string' ? p.name : '',
@@ -110,13 +113,8 @@ export function relayPeerDisplayName(peer) {
 /**
  * 把 status 里的 peers/self 摊平成「工作位置」选择器要的条目表。
  *
- * 形态说明：status.self 是**当前这台**（浏览器正通过中继访问的）机器在服务端
- * 注册的客户端 id；peers 是同一台服务端上的全部机器。切换 = 浏览器级改道到
- * 另一台机器（服务端 303 + dsh_relay_route cookie + 整页重载），不是把会话
- * 迁到那台机器上。
- *
- * 老 host / 老服务端没有 peers 帧 → self 为空 → hasRelay=false，选择器只显示
- * 「此计算机」且不报错。
+ * self 是当前 Host 在中继服务端注册的客户端 id，不能单凭它判断页面的访问方式。
+ * 老 host / 老服务端没有 peers 帧 → self 为空 → hasRelay=false。
  * @param {object|null|undefined} status redactStatus 后的状态
  * @returns {{self: string|null, current: {id: string|null, name: string, known: boolean}, remotes: Array<{id: string, name: string, os: string, online: boolean, selectable: boolean}>, hasRelay: boolean}}
  */

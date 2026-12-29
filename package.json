@@ -1,9 +1,9 @@
 {
   "name": "dsh-relay-monorepo",
   "private": true,
-  "version": "0.6.1",
+  "version": "0.8.0",
   "packageManager": "pnpm@11.7.0",
-  "description": "Phone access to your own DeepSeek Harness through a relay you control — or a frp server you already have.",
+  "description": "在一个 DeepSeek Harness 工作区按设备整理会话，并排续聊远端会话，使用目标机的模型与插件，也能用手机扫码访问。",
   "scripts": {
     "check": "node scripts/check.mjs",
     "build": "node scripts/build.mjs",

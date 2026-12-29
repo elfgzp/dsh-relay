@@ -4,8 +4,15 @@
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { RELAY_RPC_CHANNEL, RELAY_ENDPOINTS, redactStatus, relayLocationEntries, relayPeerDisplayName } from './api.js';
 
+import { DeviceSettings } from './device-settings.jsx';
+import { createNotices, NoticeArea } from './notices.jsx';
+import { WorkspaceList } from './workspace-list.jsx';
+import { createMachineIndex } from './machine-index.js';
+import {installNativeChild} from './native-child.js';
+import { createSessionDesk, SessionDesk } from './session-desk.jsx';
+
 const name = 'dsh-relay';
-const inject = ['connection', 'slots', 'locale'];
+const inject = ['connection', 'slots', 'locale', 'layout', 'uiWorkspace'];
 
 const zh = {
   localeTag: 'zh',
@@ -21,6 +28,9 @@ const zh = {
   stopRelay: '停止',
   opening: '连接中…',
   secAccess: '接入方式',
+  desk: '多端会话',
+  deskHint: '选择支持多端会话的设备可在此窗口并排续聊。旧版设备仅支持整机访问。',
+  wholeDevice: '整机访问',
   secLan: '局域网直连',
   modeRelay: '自建服务端',
   modeRelayDesc: '自己的中继服务端：多台电脑统一管理、准入审批、密钥轮换',
@@ -111,6 +121,10 @@ const zh = {
   errPrefix: '出错了：',
   // ---- P2：工作位置（切换整机） ----
   locationTitle: '工作位置',
+  currentMachine: '当前：{name}',
+  openInBrowser: '将在浏览器中打开目标机器，当前窗口和草稿会保留。',
+  noRelayAddress: '中继地址不可用，请检查 DSH Relay 设置。',
+  openFailed: '无法打开浏览器，请检查系统默认浏览器设置。',
   switchHint: '切换会重新载入页面并断开当前连接，未发送的草稿会丢失',
   thisComputer: '此计算机',
   remoteHint: '远程',
@@ -134,6 +148,9 @@ const en = {
   stopRelay: 'Stop',
   opening: 'Connecting…',
   secAccess: 'Access mode',
+  desk: 'Device sessions',
+  deskHint: 'Open conversations side by side in this window. Older devices only support full-page access.',
+  wholeDevice: 'Full page',
   secLan: 'LAN direct',
   modeRelay: 'Relay server',
   modeRelayDesc: 'Your own relay: multi-device management, approval join, key rotation',
@@ -224,6 +241,10 @@ const en = {
   errPrefix: 'Error: ',
   // ---- P2: working location (whole-browser switch) ----
   locationTitle: 'Working location',
+  currentMachine: 'Current: {name}',
+  openInBrowser: 'Open the selected machine in a browser and keep this window and its draft.',
+  noRelayAddress: 'Relay address unavailable. Check DSH Relay settings.',
+  openFailed: 'Could not open a browser. Check your default browser settings.',
   switchHint: 'Switching reloads the page and disconnects the current connection; unsent drafts are lost.',
   thisComputer: 'This computer',
   remoteHint: 'Remote',
@@ -234,7 +255,7 @@ const en = {
 };
 
 // ---------- 样式（原创布局：状态横幅 + 接入方式卡片 + 引导式配置 + 折叠次级区） ----------
-const S = {
+const desktopStyles = {
   wrap: { background: 'var(--dsw-alias-bg-layer-1,#fff)', border: '1px solid var(--dsw-alias-border-l2,#e5e7eb)', borderRadius: 14, overflow: 'hidden' },
   banner: (color) => ({ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 18px', background: color, color: '#fff' }),
   dot: () => ({ width: 10, height: 10, borderRadius: '50%', background: '#fff', boxShadow: '0 0 0 3px rgba(255,255,255,.25)', flexShrink: 0 }),
@@ -256,16 +277,26 @@ const S = {
   ok: { color: 'var(--dsw-alias-state-success-primary,#16a34a)', fontSize: 12 },
   link: { color: 'var(--dsw-alias-brand-primary,#4f6ef7)', textDecoration: 'underline' },
 };
+const tapTarget = { minWidth: 44, minHeight: 44, maxWidth: '100%', height: 'auto', whiteSpace: 'normal', padding: '7px 12px' };
+const phoneStyles = {
+  ...desktopStyles,
+  wrap: { ...desktopStyles.wrap, minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', overflowWrap: 'anywhere' },
+  body: { padding: '12px 10px' },
+  banner: color => ({ ...desktopStyles.banner(color), padding: '12px 10px', flexWrap: 'wrap' }),
+  grid2: { ...desktopStyles.grid2, gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
+  qr: { ...desktopStyles.qr, maxWidth: '100%', objectFit: 'contain', justifySelf: 'center' },
+  primary: { ...desktopStyles.primary, ...tapTarget, fontSize: 14 },
+  mini: { ...desktopStyles.mini, ...tapTarget, fontSize: 13 },
+  input: { ...desktopStyles.input, minWidth: 0, maxWidth: '100%', minHeight: 44, fontSize: 16 },
+  link: { ...desktopStyles.link, minHeight: 44, display: 'inline-flex', alignItems: 'center' },
+};
 const STATE_COLORS = { ready: '#16a34a', connecting: '#d97706', reconnecting: '#d97706', error: '#dc2626', 'token-revoked': '#dc2626', idle: '#6b7280' };
 const TUNNEL_STATE_COLORS = { running: '#16a34a', starting: '#d97706', backoff: '#d97706', error: '#dc2626', idle: '#6b7280' };
 
 // ==================== P2：工作位置（切换整机） ====================
 //
-// 【诚实降级】DSH 一个页面只有一条 connection/ctx.remote 载体，会话日志与 Session
-// 对象都在创建它的 Host 进程里，没有 Session 迁移 API —— 做不到 Codex 的「单会话
-// 落到目标机器」。我们能做的只有**浏览器级改道**：把整个浏览器切到另一台机器
-// （服务端 303 + dsh_relay_route cookie + 杀在途连接 + 整页重载）。所以文案一律
-// 说「切换整个浏览器 / 重新载入页面」，绝不说「会话将在该机器创建」。
+// 选择另一台机器只打开对应的中继页面，不迁移会话。
+// 仅在中继页面内整页切换，桌面和直连 Web 保持当前连接。
 
 /** 显示器图标（内联 SVG，零新 externals）。 */
 function MonitorIcon({ size = 14 }) {
@@ -285,10 +316,11 @@ function MonitorIcon({ size = 14 }) {
 // 没有共同的 React 上下文；用一个模块级 store + useSyncExternalStore 让它们共享
 // 同一份状态（当前机器、机器清单、菜单开关）。
 const locationStore = {
-  status: null,
+  entries: null,
   menuOpen: false,
   anchor: null,
   signature: '',
+  desk: null,
   version: 0,
   listeners: new Set(),
   snapshot: { entries: null, menuOpen: false, anchor: null, version: 0 },
@@ -298,14 +330,36 @@ const locationStore = {
 function publishLocation() {
   locationStore.version += 1;
   locationStore.snapshot = {
-    entries: locationStore.status ? relayLocationEntries(locationStore.status) : null,
+    entries: locationStore.entries,
     menuOpen: locationStore.menuOpen,
     anchor: locationStore.anchor,
+    desk: locationStore.desk,
     version: locationStore.version,
   };
   for (const fn of [...locationStore.listeners]) {
     try { fn(); } catch { /* 忽略 */ }
   }
+}
+
+// self only identifies the connected host. The desktop and direct Web pages
+// can see the same peer list, but only the relay origin serves /_/?pick=.
+function locationEntries(status) {
+  if (!status) return null;
+  const entries = relayLocationEntries(status);
+  let origin = null;
+  try {
+    const url = new URL(status.relayUrl);
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+      origin = url.origin;
+    }
+  } catch { /* No usable relay address yet. */ }
+  const viaRelay = !!origin && typeof window !== 'undefined' && window.location?.origin === origin;
+  const capable = Array.isArray(status.sessionDevices) ? new Set(status.sessionDevices) : null;
+  for (const peer of entries.remotes) {
+    peer.session = peer.online && !!capable?.has(peer.id);
+    peer.selectable = peer.selectable && !!peer.id && (!!origin || peer.session);
+  }
+  return { ...entries, origin, viaRelay, desk: !!capable };
 }
 
 /**
@@ -316,12 +370,12 @@ function publishLocation() {
  * @param {object|null} status redactStatus 后的状态
  */
 function setLocationStatus(status) {
-  locationStore.status = status ?? null;
-  const entries = locationStore.status ? relayLocationEntries(locationStore.status) : null;
+  const entries = locationEntries(status);
   const signature = entries
-    ? JSON.stringify([entries.self, entries.current.name, entries.remotes.map((r) => [r.id, r.name, r.os, r.online])])
+    ? JSON.stringify([entries.origin, entries.self, entries.current.name, entries.desk, entries.remotes.map((r) => [r.id, r.name, r.os, r.online, r.session])])
     : '';
   if (signature === locationStore.signature) return;
+  locationStore.entries = entries;
   locationStore.signature = signature;
   publishLocation();
 }
@@ -332,6 +386,15 @@ function setLocationMenu(open, anchor) {
   locationStore.menuOpen = open;
   locationStore.anchor = anchor ?? null;
   publishLocation();
+}
+
+const DEVICE_PANEL = 'dsh-relay.sessions';
+function openDesk(target = '', preferences = false, entry = null, resume = null) {
+  locationStore.desk = {target, preferences, entry, resume};
+  locationStore.menuOpen = false;
+  locationStore.anchor = null;
+  publishLocation();
+  locationStore.navigate?.(DEVICE_PANEL);
 }
 
 /** 订阅 store（useSyncExternalStore 的 subscribe 侧）。 */
@@ -371,24 +434,36 @@ function composerHasDraft() {
 }
 
 /**
- * 切换到另一台机器：整页改道。
- *
- * 走服务端既有的入口页协议（GET /_/?pick=<id>）：门户密码启用时先落到密码页，
- * 通过后 303 + dsh_relay_route cookie + 杀在途连接 + 整页重载。
+ * 通过中继入口选择目标机器，交由服务端处理门户认证和路由。
  * @param {string} id 目标机器的客户端 id
  * @param {(key: string, params?: object) => string} t 文案函数
  */
 function switchMachine(id, t) {
-  if (!id) return;
-  if (composerHasDraft()) {
-    const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
-      ? window.confirm(t('switchHint'))
-      : false;
-    if (!ok) return;
+  const entries = locationStore.entries;
+  if (!id || !entries?.origin || typeof window === 'undefined') return;
+  const url = `${entries.origin}/_/?pick=${encodeURIComponent(id)}`;
+  if (!entries.viaRelay) {
+    // Electron hands the URL to the system browser and returns null even on success.
+    try { window.open(url, '_blank', 'noopener,noreferrer'); }
+    catch { window.alert?.(t('openFailed')); }
+    return;
   }
-  if (typeof window === 'undefined') return;
-  window.location.assign(`/_/?pick=${encodeURIComponent(id)}`);
+  if ((entries.desk || locationStore.desk || composerHasDraft()) && !window.confirm?.(t('switchHint'))) return;
+  window.location.assign(url);
 }
+
+// Keep the layout local to our slots. Do not alter the host viewport, hero row or other plugins.
+function compactLayout() {
+  return typeof window !== 'undefined' && (window.innerWidth <= 680 ||
+    (window.innerHeight <= 540 && window.matchMedia?.('(pointer: coarse)').matches === true));
+}
+function watchSize(fn) {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener('resize', fn);
+  return () => window.removeEventListener('resize', fn);
+}
+const useCompact = () => useSyncExternalStore(watchSize, compactLayout, () => false);
+const ellipsis = { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
 
 /** chip / 指示条 / 菜单面板共用的样式。 */
 const LOC = {
@@ -432,21 +507,22 @@ const LOC = {
 function RelayLocationChip({ t }) {
   const entries = useLocationEntries();
   const menuOpen = useLocationMenuOpen();
+  const compact = useCompact();
   // 老 host / 未启用 relay：没有 peers 清单 → 不显示这个控件
   if (!entries || !entries.hasRelay) return null;
   const name = entries.current.name || entries.self || '';
-  return h('span', { style: { display: 'inline-flex', alignItems: 'center' }, 'data-dsh-relay-location': '' },
+  return h('span', { style: { display: 'inline-flex', alignItems: 'center', minWidth: 0, maxWidth: compact ? 'min(48vw, 100%)' : undefined }, 'data-dsh-relay-location': '' },
     h('button', {
-      type: 'button', style: LOC.chip, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen,
+      type: 'button', style: compact ? { ...LOC.chip, minHeight: 44, minWidth: 44, maxWidth: '100%' } : LOC.chip, 'aria-haspopup': 'menu', 'aria-expanded': menuOpen,
       'data-open': menuOpen ? '' : undefined,
-      title: t('currentVia', { name }),
+      title: t(entries.viaRelay ? 'currentVia' : 'currentMachine', { name }),
       onClick: (e) => {
         const next = !menuOpen;
         setLocationMenu(next, next ? (e.currentTarget ?? null) : null);
       },
     },
       h(MonitorIcon, { size: 14 }),
-      h('span', { style: { fontWeight: 600 } }, name)));
+      h('span', { style: { fontWeight: 600, ...(compact ? ellipsis : {}) } }, name)));
 }
 
 /**
@@ -461,6 +537,21 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
   const menuOpen = useLocationMenuOpen();
   // Hook 必须无条件调用（早退只能发生在它们之后）
   const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : null;
+  // Soft keyboards and pinch zoom can change the visible area without resizing the document.
+  const [, resize] = useState(0);
+  useEffect(() => {
+    if (!menuOpen || typeof window === 'undefined') return;
+    const update = () => resize(i => i + 1);
+    const viewport = window.visualViewport;
+    const off = watchSize(update);
+    viewport?.addEventListener('resize', update);
+    viewport?.addEventListener('scroll', update);
+    return () => {
+      off();
+      viewport?.removeEventListener('resize', update);
+      viewport?.removeEventListener('scroll', update);
+    };
+  }, [menuOpen]);
   // relay 被停用（self 变空）时把菜单收掉：否则面板会变成一个点不动的孤儿
   useEffect(() => {
     if (menuOpen && (!entries || !entries.hasRelay)) setLocationMenu(false);
@@ -474,31 +565,50 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
         && (target.closest('[data-dsh-relay-location-panel]') || target.closest('[data-dsh-relay-location]'))) return;
       setLocationMenu(false);
     };
-    document.addEventListener('mousedown', onDown, true);
-    return () => document.removeEventListener('mousedown', onDown, true);
+    const onKey = e => {
+      if (e.key === 'Escape') setLocationMenu(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
   }, [menuOpen]);
   if (!menuOpen || !entries || !entries.hasRelay) return null;
-  const anchor = locationStore.anchor;
-  // 贴 chip 定位（chip 不在视口内时退回右上角）
-  let panelStyle = LOC.panel;
-  if (anchor && typeof anchor.getBoundingClientRect === 'function') {
-    const r = anchor.getBoundingClientRect();
-    const left = Math.max(8, Math.min(r.left, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 300));
-    const top = Math.max(8, r.bottom + 6);
-    panelStyle = { ...LOC.panel, left: `${left}px`, top: `${top}px` };
-  } else {
-    panelStyle = { ...LOC.panel, right: 16, top: 56 };
-  }
+  const r = locationStore.anchor?.getBoundingClientRect?.();
+  const win = typeof window === 'undefined' ? null : window;
+  const view = win?.visualViewport;
+  const x = (view?.offsetLeft || 0) + 8, y = (view?.offsetTop || 0) + 8;
+  const w = (view?.width || win?.innerWidth || 1024) - 16;
+  const hgt = (view?.height || win?.innerHeight || 768) - 16;
+  const compact = compactLayout() || w < 360;
+  const width = Math.min(w, 360);
+  const left = Math.max(x, Math.min(r?.left ?? Infinity, x + w - width));
+  const above = r?.top - 6 - y, below = y + hgt - r?.bottom - 6;
+  const flip = below < 220 && above >= 180 && above > below && above <= hgt;
+  const down = !flip && below >= 150 && below <= hgt;
+  const panelStyle = {
+    ...LOC.panel, boxSizing: 'border-box', minWidth: Math.min(width, 280), maxWidth: width,
+    width: compact ? width : undefined, left, top: flip ? r.top - 6 : down ? r.bottom + 6 : y,
+    transform: flip ? 'translateY(-100%)' : undefined, maxHeight: flip ? above : down ? below : hgt,
+    overflowY: 'auto', overscrollBehavior: 'contain', overflowWrap: 'anywhere',
+  };
+  const row = compact ? { ...LOC.row, minHeight: 44, boxSizing: 'border-box' } : LOC.row;
   const body = h('div', {
     role: 'menu', style: panelStyle, 'data-dsh-relay-location-panel': '',
     onClick: (e) => e.stopPropagation(),
   },
     // 第一段：当前机器
     h('div', { style: { ...LOC.hint, padding: '2px 8px 8px' } },
-      t('currentVia', { name: entries.current.name || entries.self || '' })),
+      t(entries.viaRelay ? 'currentVia' : 'currentMachine', { name: entries.current.name || entries.self || '' })),
+    entries.desk ? h('button', {
+      type:'button', role:'menuitem', style:{...row,fontWeight:600},
+      'data-dsh-open-desk':'', onClick:()=>openDesk(),
+    }, h(MonitorIcon,{size:14}),t('desk')) : null,
     // 第二段：此计算机（当前 relay 客户端自己）→ 高亮、无操作
     h('button', {
-      type: 'button', role: 'menuitem', disabled: true, style: LOC.row,
+      type: 'button', role: 'menuitem', disabled: true, style: row,
       'data-current': '', 'data-dsh-relay-location-row': 'this-computer',
     },
       h(MonitorIcon, { size: 14 }),
@@ -510,20 +620,28 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
       : null,
     entries.remotes.map((peer) => h('button', {
       type: 'button', role: 'menuitem', disabled: !peer.selectable,
-      style: { ...LOC.row, ...(peer.selectable ? {} : LOC.rowDisabled) },
+      style: { ...row, ...(peer.selectable ? {} : LOC.rowDisabled) },
       'data-dsh-relay-location-row': peer.id,
       'data-online': peer.online ? 'true' : 'false',
-      title: peer.os || undefined,
-      onClick: () => { if (!peer.selectable) return; setLocationMenu(false); switchMachine(peer.id, t); },
+      title: peer.session ? t('desk') : peer.os || undefined,
+      'data-session-device': peer.session ? 'true' : undefined,
+      onClick: () => {
+        if (!peer.selectable) return;
+        if (peer.session) return openDesk(peer.id);
+        setLocationMenu(false);
+        switchMachine(peer.id, t);
+      },
     },
       h(MonitorIcon, { size: 14 }),
       h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
         `${t('remoteHint')} ${peer.name || peer.id}`),
-      peer.os ? h('span', { style: LOC.hint }, peer.os) : null,
+      peer.session ? h('span',{style:LOC.hint},t('desk'))
+        : entries.desk && peer.online ? h('span',{style:LOC.hint},t('wholeDevice'))
+        : peer.os ? h('span', { style: LOC.hint }, peer.os) : null,
       peer.online ? null : h('span', { style: LOC.hint }, t('offlineBadge')))),
-    // 底部：切换提示（诚实说明这是整机改道）
+    // 根据当前页面的访问方式提示切换行为。
     h('div', { style: { ...LOC.hint, padding: '8px 8px 2px', borderTop: '1px solid var(--dsw-alias-border-l2,#e5e7eb)', marginTop: 6 } },
-      t('switchHint')));
+      entries.desk ? t('deskHint') : t(!entries.origin ? 'noRelayAddress' : entries.viaRelay ? 'switchHint' : 'openInBrowser')));
   if (Portal) return h(Portal, null, body);
   return body;
 }
@@ -531,25 +649,32 @@ function RelayLocationPanel({ t, useDocumentPortal }) {
 /**
  * 页面级「你正在访问哪台机器」指示（注册在 `conversation.header.leading`）。
  *
- * 未通过中继（status.self 为空）→ 不显示。
+ * 桌面和直连 Web 也会收到 self，只有中继页面显示此指示。
  * @param {{t: (key: string, vars?: object) => string}} props 文案函数
  * @returns {ReactNode} 指示
  */
 function RelayOriginBadge({ t }) {
+  const compact = useCompact();
   const entries = useLocationEntries();
-  if (!entries || !entries.hasRelay) return null;
+  if (!entries?.hasRelay || !entries.viaRelay) return null;
   const name = entries.current.name || entries.self || '';
-  return h('span', { style: LOC.badge, title: t('originBadge', { name }), 'data-dsh-relay-origin': '' },
+  return h('span', { style: compact ? { ...LOC.badge, maxWidth: 'min(42vw, 100%)', minWidth: 0 } : LOC.badge, title: t('originBadge', { name }), 'data-dsh-relay-origin': '' },
     h(MonitorIcon, { size: 12 }),
-    h('span', null, t('originBadge', { name })));
+    h('span', {style: compact ? ellipsis : undefined}, t('originBadge', { name })));
 }
 
-function Switch(on, onClick) {
-  return h('button', { role: 'switch', 'aria-checked': !!on, onClick, style: { flexShrink: 0, width: 38, height: 20, borderRadius: 10, border: 'none', padding: 0, position: 'relative', cursor: 'pointer', font: 'inherit', background: on ? 'var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary,#4f6ef7))' : 'var(--dsw-alias-border-l2,#d1d5db)' } },
-    h('span', { style: { position: 'absolute', top: 2, left: on ? 19 : 2, width: 16, height: 16, borderRadius: '50%', background: '#fff' } }));
+function Switch(on, onClick, compact, label) {
+  const background = on ? 'var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary,#4f6ef7))' : 'var(--dsw-alias-border-l2,#d1d5db)';
+  return h('button', { type: 'button', role: 'switch', 'aria-label': label, 'aria-checked': !!on, onClick,
+    style: { display: 'grid', placeItems: 'center', flexShrink: 0, width: compact ? 44 : 38, height: compact ? 44 : 20,
+      border: 'none', padding: 0, cursor: 'pointer', background: 'transparent' } },
+    h('span', { style: { position: 'relative', display: 'block', width: 38, height: 20, borderRadius: 10, background } },
+      h('span', { style: { position: 'absolute', top: 2, left: on ? 19 : 2, width: 16, height: 16, borderRadius: '50%', background: '#fff' } })));
 }
 
 function RelaySettingsTab({ rpcCall, t }) {
+  const compact = useCompact();
+  const S = compact ? phoneStyles : desktopStyles;
   const tf = (key, vars) => { let s = t(key); if (vars) for (const [k, v] of Object.entries(vars)) s = String(s).split(`{${k}}`).join(String(v)); return s; };
   const localeEn = t('localeTag') === 'en';
   const [st, setSt] = useState(null);
@@ -615,7 +740,7 @@ function RelaySettingsTab({ rpcCall, t }) {
   // 服务端地址同样默认掩码：点击文本本体切换显示（无独立按钮）
   const [urlReveal, setUrlReveal] = useState(false);
   const maskableUrl = (url) => h('div', {
-    style: { ...S.url, cursor: 'pointer', userSelect: 'none' },
+    style: { ...S.url, cursor: 'pointer', userSelect: 'none', ...(compact ? { minHeight: 44, display: 'grid', alignItems: 'center' } : {}) },
     title: urlReveal ? t('hide') : t('reveal'),
     onClick: () => setUrlReveal((v) => !v),
   }, url ? (urlReveal ? url : String(url).replace(/^(https?:\/\/).+$/i, '$1••••••••••••')) : '—');
@@ -625,20 +750,20 @@ function RelaySettingsTab({ rpcCall, t }) {
       custom ? h('span', { style: S.muted }, '✓') : null),
     h('div', { style: S.muted }, desc),
     pinEdit?.which === which
-      ? h('div', { style: { display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' } },
-        h('input', { style: { ...S.input, width: 120, marginTop: 0, textAlign: 'center', letterSpacing: 3, fontSize: 15 }, maxLength: 8, autoFocus: true, value: pinEdit.value ?? '',
+      ? h('div', { style: { display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: compact ? 'wrap' : undefined } },
+        h('input', { style: { ...S.input, width: 120, marginTop: 0, textAlign: 'center', letterSpacing: 3, fontSize: compact ? 16 : 15 }, maxLength: 8, autoFocus: true, value: pinEdit.value ?? '',
           onChange: (e) => setPinEdit((c) => ({ ...c, value: e.target.value.replace(/[^a-zA-Z0-9]/g, '') })),
           onKeyDown: (e) => { if (e.key === 'Enter') savePin(which); if (e.key === 'Escape') setPinEdit(null); } }),
         h('button', { style: S.mini, onClick: () => savePin(which) }, '✓'),
         h('button', { style: S.mini, onClick: () => setPinEdit(null) }, '✕'),
         pinEdit.err ? errOf(pinEdit.err) : null)
-      : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 } },
+      : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: compact ? 'wrap' : undefined } },
         h('span', { style: { ...S.pin, fontFamily: pinReveal[which] ? S.pin.fontFamily : 'inherit', letterSpacing: pinReveal[which] ? S.pin.letterSpacing : 2 } },
           pinReveal[which] ? (value ?? '········') : '········'),
         h('button', { style: S.mini, onClick: () => setPinReveal((c) => ({ ...c, [which]: !c[which] })) },
           pinReveal[which] ? t('hide') : t('reveal')),
         h('button', { style: S.mini, onClick: () => setPinEdit({ which, value: '' }) }, t('customize')),
-        which === 'lan' ? null : h('span', { style: S.muted }, t('pinDesc'))));
+        which === 'lan' || compact ? null : h('span', { style: S.muted }, t('pinDesc'))));
 
   const saveCfg = async (andStart) => {
     try {
@@ -912,17 +1037,17 @@ function RelaySettingsTab({ rpcCall, t }) {
   const lanBlock = h('div', { style: S.card },
     st?.lanEnabled === false
       ? h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-        h('span', { style: S.muted }, t('lanOff')), Switch(false, () => apply(() => call(RELAY_ENDPOINTS.lanSetEnabled, { on: true }))))
+        h('span', { style: S.muted }, t('lanOff')), Switch(false, () => apply(() => call(RELAY_ENDPOINTS.lanSetEnabled, { on: true })), compact, t('lanSwitch')))
       : h('div', null,
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-          h('span', { style: { ...S.field, fontWeight: 600 } }, t('lanSwitch')), Switch(true, () => apply(() => call(RELAY_ENDPOINTS.lanSetEnabled, { on: false })))),
+          h('span', { style: { ...S.field, fontWeight: 600 } }, t('lanSwitch')), Switch(true, () => apply(() => call(RELAY_ENDPOINTS.lanSetEnabled, { on: false })), compact, t('lanSwitch'))),
         st?.lanUrl ? h('div', { style: { ...S.grid2, marginTop: 10 } },
           h('img', { src: st.lanQr, alt: 'QR', style: S.qr }),
           h('div', null,
             h('div', { style: { ...S.url, fontSize: 13 } }, st.lanUrl),
             h('div', { style: { ...S.muted, margin: '4px 0 8px' } }, t('qrHintLan')),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-              h('span', { style: { ...S.field, fontWeight: 600 } }, t('lanAuthSwitch')), Switch(st.lanAuthEnabled !== false, () => apply(() => call(RELAY_ENDPOINTS.lanAuthSetEnabled, { on: st?.lanAuthEnabled === false })))),
+              h('span', { style: { ...S.field, fontWeight: 600 } }, t('lanAuthSwitch')), Switch(st.lanAuthEnabled !== false, () => apply(() => call(RELAY_ENDPOINTS.lanAuthSetEnabled, { on: st?.lanAuthEnabled === false })), compact, t('lanAuthSwitch'))),
             st.lanAuthEnabled !== false ? pinBlock('lan', st.lanToken, st.lanPinCustom, t('lanPinDesc')) : null))
           : h('div', { style: S.muted }, '…')));
 
@@ -955,8 +1080,11 @@ function RelaySettingsTab({ rpcCall, t }) {
       mode === 'relay' && phase === 'reconnecting' && rs.attempts ? h('div', { style: { ...S.warn, marginBottom: 6 } }, tf('retryInfo', { n: rs.attempts, s: rs.nextRetryAt ? Math.max(0, Math.ceil((rs.nextRetryAt - Date.now()) / 1000)) : '—' })) : null,
       mode === 'tunnel' && ts.phase === 'backoff' && ts.attempts ? h('div', { style: { ...S.warn, marginBottom: 6 } }, tf('retryInfo', { n: ts.attempts, s: ts.nextRetryAt ? Math.max(0, Math.ceil((ts.nextRetryAt - Date.now()) / 1000)) : '—' })) : null,
       error ? h('div', { style: { ...S.err, marginBottom: 6 } }, t('errPrefix') + errText(error)) : null,
+      Array.isArray(st?.sessionDevices) ? h('button', {
+        type:'button', style:S.primary, onClick:()=>openDesk(), 'data-dsh-open-desk':'',
+      }, t('desk')) : null,
       h('div', { style: S.sectionLabel }, t('secAccess')),
-      h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 } },
+      h('div', { style: { display: 'grid', gridTemplateColumns: compact ? 'minmax(0, 1fr)' : '1fr 1fr', gap: 8 } },
         modeCard('relay', t('modeRelay'), t('modeRelayDesc')),
         modeCard('tunnel', t('modeTunnel'), t('modeTunnelDesc'))),
       wanActiveMode || !enrollActive ? h('div', { style: { marginTop: 8 } }, lanSummaryRow) : null,
@@ -964,7 +1092,7 @@ function RelaySettingsTab({ rpcCall, t }) {
       h('div', { style: S.sectionLabel }, t('secLan')), lanBlock,
       h('div', { style: S.sectionLabel }, t('adv')), advBlock),
     dialog === 'reset' ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(0,0,0,.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
-      h('div', { style: { background: 'var(--dsw-alias-bg-layer-1,#fff)', borderRadius: 12, maxWidth: 400, width: '100%', padding: '20px 22px' } },
+      h('div', { style: { background: 'var(--dsw-alias-bg-layer-1,#fff)', borderRadius: 12, maxWidth: 400, width: '100%', padding: '20px 22px', ...(compact ? { boxSizing: 'border-box', maxHeight: '100%', overflowY: 'auto' } : {}) } },
         h('div', { style: { fontWeight: 700, fontSize: 15, marginBottom: 8 } }, t('resetTitle')),
         h('div', { style: { fontSize: 13, lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary,#6b7280)' } }, t('resetBody')),
         h('div', { style: { display: 'flex', gap: 8, marginTop: 16 } },
@@ -975,6 +1103,16 @@ function RelaySettingsTab({ rpcCall, t }) {
 
 export function apply(ctx) {
   const rpcCall = (endpoint, payload, signal) => ctx.connection.rpc.call(RELAY_RPC_CHANNEL, endpoint, payload, signal);
+  const call = async payload => {
+    const reply = await rpcCall(RELAY_ENDPOINTS.session, payload);
+    const result = reply?.ok && reply.value;
+    if (!result?.ok) {
+      const code = result?.code || 'UNAVAILABLE';
+      throw Object.assign(new Error(code), {code});
+    }
+    return result.value;
+  };
+  if (installNativeChild(ctx,call)) return;
   let t = (key) => zh[key] ?? key;
   try {
     if (typeof ctx.locale?.register === 'function' && typeof ctx.locale?.bind === 'function') {
@@ -1025,6 +1163,46 @@ export function apply(ctx) {
         RelayLocationPanel,
       ));
   } catch { /* 该 slot 未声明时静默跳过 */ }
+
+  // One store per client. DSH unmounts the selected main slot when the user
+  // opens a local conversation. Keep drafts in memory, never in localStorage.
+  const desk = createSessionDesk(call);
+  const notices = createNotices(call,t);
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register(
+    {name:'shell.overlay',id:'dsh-relay.requests',order:101,locale:'dsh-relay'},
+    () => {
+      const entries = useLocationEntries();
+      return entries?.desk && entries.hasRelay ? h(NoticeArea,{call,notices,t}) : null;
+    },
+  ));
+  const navigate = key => ctx.layout?.selectPanel(key);
+  const back = () => navigate(null);
+  ctx.effect(() => {
+    locationStore.navigate = navigate;
+    return () => {
+      if (locationStore.navigate === navigate) locationStore.navigate = null;
+    };
+  }, 'dsh-relay: panel navigation');
+  const index = createMachineIndex(call);
+  ctx.slots.inject('main', () => ctx.slots.register(
+    { name: 'main', key: DEVICE_PANEL, locale: 'dsh-relay' },
+    () => {
+      const { desk:request } = useSyncExternalStore(subscribeLocation, getLocationSnapshot);
+      return h(SessionDesk, {desk, t, request, onClose:back, policy:text=>h(DeviceSettings,{call,text,target:request?.preferences?request?.target:null,index,desk})});
+    },
+  ));
+  ctx.slots.inject('sidebar.workspaces.header.action', () => ctx.slots.register(
+    { name:'sidebar.workspaces.header.action', id:'dsh-relay.devices', order:40, locale:'dsh-relay' },
+    ({busy}) => {
+      const entries = useLocationEntries();
+      if (!entries?.desk || !entries?.hasRelay) return null;
+      return h(WorkspaceList, {desk,index,busy,t,onOpen:openDesk,self:entries.self,relayOrigin:entries.origin,
+        renderUpdate:notices.renderUpdate,
+        onLocal: id => ctx.uiWorkspace.openSession(id),
+        onLocalNew: id => ctx.uiWorkspace.openWorkspace(id),
+      });
+    },
+  ));
 
   // ③ 页面级「你正在访问哪台机器」指示：会话标题左侧。
   //    slot: kind=single / scope=root —— single 先到先得，被占则退 session.header.actions。

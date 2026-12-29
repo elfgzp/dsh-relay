@@ -66,15 +66,17 @@ function makeCtx({ status, peers, self }) {
 }
 
 /** 加载构建产物（它走 window.__ModuleLoader__.load）。 */
-async function loadBundle(react = makeReact()) {
+async function loadBundle(react = makeReact(), runtime = {}) {
   const src = readFileSync(bundlePath, 'utf8');
   let exported = null;
   const fakeWindow = {
+    ...runtime,
     __ModuleLoader__: {
       load({ id, factory }) {
         const module = { exports: {} };
         const require = (name) => {
           if (name === 'react') return react;
+          if (name === 'react-dom') return { createPortal: n => n };
           throw new Error(`unexpected require("${name}") — 构建产物引入了新的 external`);
         };
         exported = factory(require);
@@ -86,7 +88,7 @@ async function loadBundle(react = makeReact()) {
   globalThis.window = fakeWindow;
   try {
     // eslint-disable-next-line no-new-func -- 直接执行构建产物（它是可信的自有代码）
-    new Function('window', src)(fakeWindow);
+    new Function('window', 'document', src)(fakeWindow, fakeWindow.document);
   } finally {
     globalThis.window = originalWindow;
   }
@@ -98,8 +100,8 @@ async function loadBundle(react = makeReact()) {
  * @param {Function} component 注册进 slot 的组件
  * @returns {object|null} 渲染结果；组件早退时为 null
  */
-function renderComponent(component) {
-  const tree = makeReact().createElement(component, { t: fakeT });
+function renderComponent(component, t = fakeT) {
+  const tree = makeReact().createElement(component, { t });
   return tree === undefined ? null : tree;
 }
 
@@ -121,9 +123,125 @@ function fakeT(key, params) {
   return dict.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m));
 }
 
+// Exercise the built picker through the registered slots, including the actual row handler.
+async function picker(t, {
+  page = 'dsh-app://app/',
+  relayUrl = 'https://relay.example:8443/_/?pick=alpha',
+  desk = false,
+  draft = '',
+  confirm = false,
+  failOpen = false,
+} = {}) {
+  const assigned = [], opened = [], prompts = [], errors = [];
+  const runtime = {
+    location: { origin: new URL(page).origin, assign: url => assigned.push(new URL(url, page).href) },
+    open(...args) {
+      if (failOpen) throw new Error('Cannot open');
+      opened.push(args);
+      return null; // Electron hands off the link and denies a child window.
+    },
+    confirm(message) { prompts.push(message); return confirm; },
+    alert(message) { errors.push(message); },
+    document: { querySelector: () => ({ textContent: draft }) },
+  };
+  const bundle = await loadBundle(makeReact(), runtime);
+  const id = 'beta & +#';
+  const status = { relayUrl, sessionDevices: desk ? [id] : null };
+  const { ctx, registrations } = makeCtx({
+    status, self: 'alpha', peers: [{ id, online: true }, { id: 'offline', online: false }],
+  });
+  let zh;
+  ctx.locale.register = (_, dictionaries) => { zh = dictionaries.zh; };
+  ctx.effect = fn => {
+    const dispose = fn();
+    if (typeof dispose === 'function') t.after(dispose);
+  };
+  bundle.apply(ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  const tr = (key, params) => zh[key].replace('{name}', params?.name ?? '');
+  const render = id => renderComponent(registrations.find(item => item.id === id).component, tr);
+  const chip = render('dsh-relay.location').children[0];
+  chip.props.onClick({});
+  const panel = render('dsh-relay.location-panel');
+  const row = key => panel.children.flat().find(n => n?.props?.['data-dsh-relay-location-row'] === key).props;
+  return { assigned, opened, prompts, errors, remote: row(id), offline: row('offline'), panel,
+    badge: render('dsh-relay.origin'), chip };
+}
+
+const target = 'https://relay.example:8443/_/?pick=beta%20%26%20%2B%23';
+
+test('capable peers open in the session desk without browser navigation or losing drafts', async t => {
+  const p = await picker(t, {desk:true,page:'https://relay.example:8443/',draft:'keep this'});
+  p.remote.onClick();
+  assert.deepEqual(p.assigned, []);
+  assert.deepEqual(p.opened, []);
+  assert.deepEqual(p.prompts, []);
+  assert.match(JSON.stringify(p.panel), /多端会话/);
+  assert.equal(p.remote['data-session-device'], 'true');
+});
+
+test('desktop opens the selected peer externally without navigating the app', async t => {
+  const p = await picker(t);
+  p.remote.onClick();
+  assert.deepEqual(p.assigned, []);
+  assert.deepEqual(p.opened, [[target, '_blank', 'noopener,noreferrer']]);
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.badge, null);
+  assert.equal(p.chip.props.title, '当前：alpha');
+  assert.match(JSON.stringify(p.panel), /在浏览器中打开目标机器/);
+});
+
+test('direct Web keeps drafts, removes stale query and fragment and ignores offline peers', async t => {
+  const p = await picker(t, { page: 'http://localhost:5000/', draft: 'draft',
+    relayUrl: 'https://relay.example:8443/_/?pick=other&old=1#old' });
+  assert.equal(p.offline.disabled, true);
+  p.offline.onClick();
+  assert.deepEqual(p.opened, []);
+  p.remote.onClick();
+  assert.deepEqual(p.prompts, []);
+  assert.deepEqual(p.assigned, []);
+  assert.equal(p.opened[0]?.[0], target);
+});
+
+test('a different Web origin does not assert a direct connection or replace the page', async t => {
+  const p = await picker(t, { page: 'https://alias.example/' });
+  assert.equal(p.chip.props.title, '当前：alpha');
+  p.remote.onClick();
+  assert.deepEqual(p.assigned, []);
+  assert.equal(p.opened[0][0], target);
+});
+
+test('relay Web confirms drafts before same-origin navigation', async t => {
+  for (const confirm of [false, true]) {
+    const p = await picker(t, { page: 'https://relay.example:8443/', draft: 'draft', confirm });
+    p.remote.onClick();
+    assert.ok(p.badge);
+    assert.deepEqual(p.prompts, [DICT.switchHint]);
+    assert.deepEqual(p.assigned, confirm ? [target] : []);
+    assert.deepEqual(p.opened, []);
+  }
+});
+
+test('missing or invalid relay address cannot navigate a local window', async t => {
+  for (const relayUrl of [null, 'bad', 'file:///tmp/', 'javascript:void(0)', 'https://user@relay.example/']) {
+    const p = await picker(t, { relayUrl });
+    assert.equal(p.remote.disabled, true);
+    p.remote.onClick();
+    assert.deepEqual([p.assigned, p.opened], [[], []]);
+    assert.match(JSON.stringify(p.panel), /中继地址不可用/);
+  }
+});
+
+test('external open errors never redirect the current window', async t => {
+  const p = await picker(t, { failOpen: true });
+  p.remote.onClick();
+  assert.deepEqual(p.assigned, []);
+  assert.match(p.errors[0], /无法打开浏览器/);
+});
+
 describe('P2 客户端半：构建产物 + slot 注册', () => {
   let bundle;
-  before(async () => { bundle = await loadBundle(); });
+  before(async () => { bundle = await loadBundle(makeReact(), { location: { origin: 'https://relay.example' } }); });
 
   test('构建产物导出 apply / name / inject', () => {
     assert.equal(typeof bundle.apply, 'function');
@@ -131,10 +249,10 @@ describe('P2 客户端半：构建产物 + slot 注册', () => {
     assert.ok(Array.isArray(bundle.inject));
   });
 
-  test('构建产物只 require react（零新 externals）', () => {
+  test('构建产物只使用宿主的 React 和 React DOM', () => {
     const src = readFileSync(bundlePath, 'utf8');
     const requires = [...src.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]);
-    assert.deepEqual([...new Set(requires)], ['react'], `构建产物 require 了新包：${requires.join(', ')}`);
+    assert.deepEqual([...new Set(requires)], ['react', 'react-dom'], `构建产物 require 了新包：${requires.join(', ')}`);
   });
 
   test('注册了工作位置选择器（hero.options）与菜单面板（shell.overlay）', () => {
@@ -207,7 +325,7 @@ describe('P2 客户端半：构建产物 + slot 注册', () => {
 
   test('启用 relay（self 有值）→ chip 与页面级指示渲染出机器名', async () => {
     const { ctx, registrations } = makeCtx({
-      status: {},
+      status: { relayUrl: 'https://relay.example' },
       peers: [
         { id: 'alpha', name: '我的台式机', hostname: 'pc', os: 'darwin arm64', online: true },
         { id: 'beta', name: '笔记本', hostname: 'lap', os: 'linux', online: false },
@@ -282,4 +400,41 @@ test('settings bundle uses the provisioned Relay URL and displays a pending fing
   assert.ok(!pending.some(node => node.type === 'input' && node.props.placeholder === 'enrollCodePh'));
   assert.ok(pending.some(node => node.children.includes('cancelEnroll')));
   assert.doesNotMatch(readFileSync(bundlePath, 'utf8'), /caFile|relayCaFile/);
+});
+
+test('native host keeps New Session and opens a main slot without a session dialog',async t=>{
+  const bundle=await loadBundle();
+  const {ctx,registrations}=makeCtx({status:{relayUrl:'https://relay.example',sessionDevices:['a']},peers:[{id:'a',online:true}],self:'a'});
+  const panels=[];
+  ctx.layout={selectPanel:key=>panels.push(key)};
+  ctx.effect=cb=>{const off=cb(); if(typeof off==='function')t.after(off);};
+  bundle.apply(ctx);
+  await new Promise(resolve=>setImmediate(resolve));
+  const sidebar=registrations.find(r=>r.name==='sidebar.workspaces.header.action');
+  assert.ok(sidebar);
+  const main=registrations.find(r=>r.name==='main'&&r.key==='dsh-relay.sessions');
+  assert.ok(main);
+  assert.ok(!registrations.some(r=>r.name==='shell.overlay'&&r.id==='dsh-relay.desk'));
+  assert.ok(!registrations.some(r=>r.name==='sidebar.session.action'));
+  const row=sidebar.component({busy:false});
+  function find(node,check){
+    if(!node||typeof node!=='object')return;
+    if(check(node))return node;
+    for (const n of (node.children||[]).flat()){const f=find(n,check);if(f)return f;}
+  }
+
+  const icon=find(row,n=>n.props?.['data-dsh-device-icon']!==undefined);
+  assert.ok(icon?.props['aria-label']);
+  icon.props.onClick();
+  assert.deepEqual(panels,[main.key]);
+  const page=main.component({});
+  assert.ok(!find(page,n=>n.type==='dialog'));
+  find(page,n=>n.props?.className==='rdClose').props.onClick();
+  assert.deepEqual(panels,[main.key,null]);
+});
+
+test('chat bubbles inherit the DSH dark theme even when the browser prefers light',()=>{
+  const source=readFileSync(bundlePath,'utf8');
+  assert.match(source,/body\[data-ds-dark-theme\] :is\(\[data-dsh-session-desk\]/);
+  assert.match(source,/\.rdMine>div\{[^}]*background:var\(--rd-bg\)/);
 });

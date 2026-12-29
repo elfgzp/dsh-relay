@@ -116,7 +116,7 @@ export function installRpc(ctx, { channel, handler, log = console }) {
         res.writeHead(400).end('body is not JSON');
         return;
       }
-      const ownerRequired = endpoint === 'relay.enrollState'
+      const ownerRequired = endpoint === 'relay.session' || endpoint === 'relay.enrollState'
         || (body?.payload?.redacted === true && ['relay.enroll', 'relay.enroll.cancel'].includes(endpoint));
       if ((peer !== undefined || ownerRequired) && !isOwner(peer)) {
         res.writeHead(403).end('forbidden');
@@ -128,14 +128,14 @@ export function installRpc(ctx, { channel, handler, log = console }) {
         result = { ok: false, error: { code: 'bad-request', message: 'invalid client-request', details: { issues: [] } } };
       } else {
         try {
-          result = await handler(endpoint, body.payload ?? {}, abort.signal);
+          result = await handler(endpoint, body.payload ?? {}, abort.signal, peer);
         } catch (err) {
           log.error?.('dsh-relay: rpc %s failed | RPC 失败: %s', endpoint, err?.message ?? err);
           result = fail(err?.message ?? String(err));
         }
       }
       const payload = JSON.stringify({ type: 'server-response', rpcId, result });
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(payload);
     } catch (err) {
       // bridge 层异常：能回就回 500
