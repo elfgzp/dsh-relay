@@ -1,9 +1,9 @@
-// dsh-relay 服务编排：本地代理 + relay 隧道客户端 + 外接隧道守护 + 状态聚合
+// dsh-relay 服务编排：本地代理 + 自建中继客户端 + 状态聚合
 //
 // 依赖以静态 import 声明（构建时由 esbuild 打进 lib/index.js，插件包零运行时依赖）。
 
 import { networkInterfaces, hostname as osHostname, platform as osPlatform, arch as osArch } from 'node:os';
-import { readFileSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import QRCode from 'qrcode';
@@ -11,9 +11,6 @@ import { createHash } from 'node:crypto';
 import { enrollmentTransport } from './enrollment.mjs';
 import { createRelayProxy } from './proxy.mjs';
 import { RelayClient, publicUrlFromServer, relayAccessUrl, httpBaseFromServer, checkRelayScope } from './relay.mjs';
-import { createTunnelManager } from './tunnel.mjs';
-import { getAdapter } from './tunnels/index.mjs';
-import { freeLoopbackPort } from './tunnels/resolve-bin.mjs';
 
 export function qrDataUrl(text, { width = 220, margin = 1 } = {}) {
   return QRCode.toDataURL(text, { errorCorrectionLevel: 'M', margin, width, type: 'image/png' });
@@ -76,11 +73,7 @@ export function createRelayService({
   getRelayConfig = () => ({ url: '', token: '', caFile: '', enabled: false }),
   getRelayFetch = null,
   saveRelayConfig = null, // async ({ url, token }) => void：准入批准/密钥轮换时持久化
-  // ---- 外接隧道模式 ----
-  getTunnelConfig = () => ({ tool: 'frp', binPath: '', config: {} }),
-  getTunnelInletPort = () => 0, // 0 = 用默认 3083
-  saveTunnelInletPort = null,   // (actualPort) => void：注入口被占漂移后持久化实际值
-  getAccessMode = () => 'relay', // 'relay' | 'tunnel' | 'lan'
+  getAccessMode = () => 'lan',
   setAccessMode = null,          // (mode) => void：启动/停止时同步持久化
   pluginVersion = '',
   onRelayReady = () => {},
@@ -106,15 +99,13 @@ export function createRelayService({
   let proxy = null;
   let rebinding = false;
   let client = null;
-  let tunnel = null;
   let relayState = { phase: 'idle', detail: '', attempts: 0, nextRetryAt: null, server: null };
-  let tunnelState = { phase: 'idle', tool: '', detail: '', publicUrl: '', attempts: 0, nextRetryAt: null, pid: null, logs: [] };
   const qrCache = new Map();
   let lanCache = null;
   // 进程级会话密钥：PIN 的登录 cookie 绑定它，DSH 重启后手机需重新输一次密码
   const sessionKey = hooks.sessionKey ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
-  // 进程重启后自动恢复中继的标记（enabled 状态持久化在 settings，重启后由 index.js 调 startRelay）
+  // 仅在中继模式下使用恢复标记，局域网监听独立配置。
   const homeDir = home ?? process.env.DSH_HOME ?? join(homedir(), '.dsh');
   const autoMarkerPath = join(homeDir, 'dsh-relay', 'relay-auto.json');
   function persistAutoMarker() {
@@ -238,7 +229,7 @@ export function createRelayService({
         }
         const serverUrl = enroll.serverUrl;
         enrollClear();
-        const approved = { phase: 'approved', serverUrl, detail: '已批准，正在建立隧道…' };
+        const approved = { phase: 'approved', serverUrl, detail: '已批准，正在连接中继…' };
         enroll = approved;
         try {
           if (!saveRelayConfig) throw new Error('无法保存配置');
@@ -264,7 +255,7 @@ export function createRelayService({
   const api = {
     dshPort,
 
-    /** 启动本地代理（幂等）。端口被占自动 +1 重试；同时拉起稳定隧道注入口。 */
+    /** 启动本地代理（幂等）。端口被占自动 +1 重试。 */
     async startProxy() {
       if (proxy) return proxy;
       let lastErr = null;
@@ -281,14 +272,8 @@ export function createRelayService({
             },
             lanAccessEnabled: () => getLanEnabled(),
             launchToken,
-            tunnelPort: getTunnelInletPort() || 3083,
           });
           if (p !== port) logInfo(`dsh-relay: port ${port} busy, proxy on ${p} | 端口被占，改用 ${p}`);
-          // 注入口漂移持久化：外部的 frpc.toml 指向固定端口，漂移必须让用户无感
-          if (proxy.tunnelPort && proxy.tunnelPort !== (getTunnelInletPort() || 3083)) {
-            logInfo(`dsh-relay: tunnel inlet drifted to ${proxy.tunnelPort} | 隧道注入口被占，改用 ${proxy.tunnelPort}`);
-            try { saveTunnelInletPort?.(proxy.tunnelPort); } catch { /* 忽略 */ }
-          }
           return proxy;
         } catch (err) {
           if (err?.code !== 'EADDRINUSE') throw err;
@@ -298,8 +283,7 @@ export function createRelayService({
       throw lastErr ?? new Error('proxy start failed');
     },
 
-    // Rebind just the LAN listener. The control socket and the two dedicated
-    // loopback inlets are independent and must stay alive during a toggle.
+    // Rebinding the LAN listener must leave the relay inlet and control socket alive.
     async rebindLan(enabled) {
       const p = await this.startProxy();
       if (rebinding) throw new Error('LAN listener is changing');
@@ -324,7 +308,7 @@ export function createRelayService({
       }
     },
 
-    /** 开启中继（幂等）。中继与外接隧道互斥：开中继先停隧道。 */
+    /** 开启中继（幂等）。 */
     async startRelay() {
       const cfg = getRelayConfig();
       if (!cfg.url || !cfg.token) {
@@ -332,7 +316,6 @@ export function createRelayService({
       }
       const p = await this.startProxy();
       if (client?.running) { this._markMode('relay'); return publicUrlFromServer(cfg.url); }
-      this.stopTunnel({ keepMarker: true });
       client = new RelayClientCls({
         serverUrl: cfg.url,
         token: cfg.token,
@@ -368,122 +351,15 @@ export function createRelayService({
       client?.stop();
       client = null;
       relayState = { phase: 'idle', detail: '', attempts: 0, nextRetryAt: null, server: null };
-      // 模式降级与标记清理只发生在「用户显式停止当前活跃通道」时；
-      // dispose/模式切换（keepMarker=true）绝不动持久化状态，否则重启后无法自动恢复。
-      const wasActiveMode = getAccessMode() === 'relay';
+      // 显式停止会清除恢复标记。宿主关闭时保留，下次启动再恢复。
       if (!keepMarker) {
-        if (wasActiveMode) { clearAutoMarker(); this._markMode('lan'); }
-        else if (!tunnel?.running) clearAutoMarker();
+        clearAutoMarker();
+        if (getAccessMode() === 'relay') this._markMode('lan');
       }
     },
-
-    // ---------- 外接隧道（frp） ----------
 
     _markMode(mode) {
       try { setAccessMode?.(mode); } catch (err) { logWarn(`dsh-relay: persist access mode failed: ${err?.message ?? err}`); }
-    },
-
-    /** 开启外接隧道（幂等）。与中继互斥：开隧道先停中继。 */
-    async startTunnel() {
-      const p = await this.startProxy();
-      if (!p.tunnelPort) throw new Error('隧道注入口未启动 | tunnel inlet not available');
-      const cfg = getTunnelConfig();
-      this.stopRelay({ keepMarker: true });
-      if (!tunnel) {
-        tunnel = createTunnelManager({
-          home: homeDir,
-          localPort: p.tunnelPort,
-          log: { info: logInfo, warn: logWarn },
-          onChange: (snap) => { tunnelState = snap; },
-          ...(hooks.tunnelHooks ? { hooks: hooks.tunnelHooks } : {}),
-        });
-      }
-      await tunnel.start(cfg);
-      persistAutoMarker();
-      this._markMode('tunnel');
-      return tunnel.snapshot();
-    },
-
-    stopTunnel({ keepMarker = false } = {}) {
-      tunnel?.stop();
-      tunnelState = { phase: 'idle', tool: '', detail: '', publicUrl: '', attempts: 0, nextRetryAt: null, pid: null, logs: [] };
-      const wasActiveMode = getAccessMode() === 'tunnel';
-      if (!keepMarker) {
-        if (wasActiveMode) { clearAutoMarker(); this._markMode('lan'); }
-        else if (!client?.running) clearAutoMarker();
-      }
-    },
-
-    tunnelDetect() {
-      const cfg = getTunnelConfig();
-      if (!tunnel) {
-        // 未启动过 manager 也能探测：临时建一个（stop 状态，不 spawn）
-        tunnel = createTunnelManager({
-          home: homeDir,
-          localPort: 0,
-          log: { info: () => {}, warn: () => {} },
-          onChange: (snap) => { tunnelState = snap; },
-          ...(hooks.tunnelHooks ? { hooks: hooks.tunnelHooks } : {}),
-        });
-      }
-      return tunnel.detect(cfg);
-    },
-
-    /**
-     * 启动前真实验证：配置合法性 → frpc verify → 真实登录 frps → proxy 就绪/端口发现。
-     * 隧道运行中不允许验证（探针会与正式通道抢同一 remotePort / proxy 名）。
-     */
-    async tunnelValidate() {
-      if (tunnel?.running) throw new Error('隧道运行中，请先停止再验证 | stop the tunnel before validating');
-      const p = await this.startProxy();
-      const cfg = getTunnelConfig();
-      const ad = getAdapter(cfg.tool);
-      if (!ad) throw new Error(`未知隧道工具 | unknown tunnel tool: ${cfg.tool}`);
-      if (typeof ad.validate !== 'function') throw new Error('该隧道工具不支持验证 | tool does not support live validation');
-      const rb = ad.resolveBin({ ...cfg.config, ...(cfg.binPath ? { binPath: cfg.binPath } : {}) });
-      if (!rb.bin) throw new Error(rb.reason);
-      const adminPort = await freeLoopbackPort().catch(() => 0);
-      const dir = join(homeDir, 'dsh-relay', 'tunnel-validate');
-      const r = await ad.validate({
-        bin: rb.bin,
-        config: cfg.config,
-        localPort: p.tunnelPort,
-        dir,
-        adminPort,
-        ...(hooks.validateSpawn ? { spawnImpl: hooks.validateSpawn } : {}),
-        ...(hooks.fetchImpl ? { fetchImpl: hooks.fetchImpl } : {}),
-      });
-      logInfo(`dsh-relay: tunnel validate ${r.ok ? 'ok' : 'FAILED'}${r.detail ? `: ${r.detail}` : ''}`);
-      return { ok: !!r.ok, detail: r.detail ?? '', url: r.url ?? '', logs: Array.isArray(r.logs) ? r.logs.slice(-8) : [], binPath: rb.bin };
-    },
-
-    /**
-     * 一键托管安装隧道二进制（frp：GitHub Releases 固定版本 → $DSH_HOME/dsh-relay/bin/）。
-     * 幂等：机器上已有可用的 frpc 时直接返回 installed:false。
-     * 装完后驻留校验：企业 EDR/杀软常对 frp 这类隧道二进制「首见即隔离」，
-     * 文件若在数秒内消失要明确告诉用户加白名单，而不是让用户对着玄学报错猜。
-     */
-    async installTunnelTool() {
-      const cfg = getTunnelConfig();
-      const ad = getAdapter(cfg.tool);
-      if (!ad) throw new Error(`未知隧道工具 | unknown tunnel tool: ${cfg.tool}`);
-      const rb = ad.resolveBin({ ...cfg.config, ...(cfg.binPath ? { binPath: cfg.binPath } : {}) });
-      if (rb.bin) return { installed: false, binPath: rb.bin };
-      if (typeof ad.managedInstall !== 'function') throw new Error(rb.reason);
-      logInfo('dsh-relay: tunnel tool missing, starting managed download…');
-      const r = await ad.managedInstall({
-        home: homeDir,
-        log: logInfo,
-        ...(hooks.installHooks ? { hooks: hooks.installHooks } : {}),
-      });
-      if (!r.already) {
-        await new Promise((res) => setTimeout(res, 2500)); // 给实时扫描一点时间现形
-        if (!existsSync(r.bin)) {
-          logWarn(`dsh-relay: installed binary vanished: ${r.bin}`);
-          throw new Error(`frpc 刚装好就被删了（${r.bin}）——几乎可以肯定是杀毒/企业安全软件隔离了它。请把上面这个目录加入白名单/信任区，然后重新点「一键下载」 | the freshly installed frpc was removed right after install — almost certainly your antivirus; whitelist the folder and retry`);
-        }
-      }
-      return { installed: !r.already, binPath: r.bin };
     },
 
     /** 客户端主动申请接入服务端（准入审批流）。 */
@@ -529,26 +405,18 @@ export function createRelayService({
       };
     },
 
-    /** 重启后自动恢复：按持久化的接入方式（mode）重新拉起；无标记则不动。 */
+    /** 只有明确选择中继并保留恢复标记时才自动连接。 */
     async restoreIfNeeded() {
+      if (getAccessMode() !== 'relay') return false;
       try {
         readFileSync(autoMarkerPath, 'utf8');
       } catch { return false; }
-      const mode = getAccessMode();
       try {
-        if (mode === 'tunnel') {
-          await this.startTunnel();
-          logInfo('dsh-relay: tunnel auto-restored | 已自动恢复外接隧道');
-          return true;
-        }
-        if (mode === 'relay') {
-          const cfg = getRelayConfig();
-          if (!cfg.url || !cfg.token) return false;
-          await this.startRelay();
-          logInfo('dsh-relay: relay auto-restored | 已自动恢复中继');
-          return true;
-        }
-        return false; // lan：无外网接入需恢复
+        const cfg = getRelayConfig();
+        if (!cfg.url || !cfg.token) return false;
+        await this.startRelay();
+        logInfo('dsh-relay: relay auto-restored | 已自动恢复中继');
+        return true;
       } catch (err) {
         logWarn(`dsh-relay: auto-restore failed | 自动恢复失败: ${err?.message ?? err}`);
         return false;
@@ -564,16 +432,12 @@ export function createRelayService({
       const publicUrl = client?.running ? publicUrlFromServer(cfg.url) : '';
       // 服务端支持入口页（portal）时，链接/二维码带上本机 pick：扫哪台的码就进哪台
       const relayUrl = client?.running ? relayAccessUrl(publicUrl, rsrv) : '';
-      const tSnap = tunnel?.snapshot() ?? tunnelState;
-      const tunnelUrl = tSnap.publicUrl || '';
-      const tcfg = getTunnelConfig();
       const peers = this.peers();
       return {
         proxyRunning: true,
         proxyPort: p.port,
-        tunnelInletPort: p.tunnelPort ?? null,
         dshPort,
-        mode: getAccessMode(),
+        mode: getAccessMode() === 'relay' ? 'relay' : 'lan',
         lanUrl,
         lanQr: await qrCached(lanUrl),
         lanCandidates: allLanCandidates(),
@@ -585,11 +449,6 @@ export function createRelayService({
         relayQr: relayUrl ? await qrCached(relayUrl) : null,
         relayState,
         relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), customCa: Boolean(cfg.caFile) },
-        tunnelRunning: Boolean(tunnel?.running),
-        tunnelUrl: tunnelUrl || null,
-        tunnelQr: tunnelUrl ? await qrCached(tunnelUrl) : null,
-        tunnelState: tSnap,
-        tunnelConfig: { tool: tcfg.tool, binPath: tcfg.binPath, config: tcfg.config },
         enroll: this.enrollState(),
         // 在线机器清单（老服务端 → 空数组兜底；设置页选择器据此渲染）
         sessionDevices: this.sessionPeers()?.peers.map(peer => peer.id) ?? null,
@@ -600,7 +459,6 @@ export function createRelayService({
 
     async dispose() {
       this.stopRelay({ keepMarker: true });
-      this.stopTunnel({ keepMarker: true });
       enrollClear();
       if (proxy) {
         const p = proxy;

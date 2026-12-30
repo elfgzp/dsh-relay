@@ -1,4 +1,4 @@
-// 隧道注入口（tunnel inlet）安全契约 e2e：
+// 中继注入口（relay inlet）安全契约 e2e：
 //   1. 只监听 127.0.0.1；
 //   2. 其上流量一律按公网强制 PIN —— 即使伪造 Host: 127.0.0.1 也不能免密；
 //   3. ?token=<PIN> 通过后正常代理到上游（含头改写）。
@@ -19,7 +19,7 @@ function fetchRaw(port, path, headers = {}) {
   });
 }
 
-describe('tunnel inlet security contract', () => {
+describe('relay inlet security contract', () => {
   const PIN = '12345678';
 
   async function setup() {
@@ -32,7 +32,6 @@ describe('tunnel inlet security contract', () => {
       port: 0,
       upstream: { host: '127.0.0.1', port: upstream.address().port },
       auth: { sessionKey: 'test-key', getPin: () => PIN, isProtected: () => true },
-      tunnelPort: 0, // 随机端口（测试不与开发机 3083 冲突）
     });
     return { upstream, proxy };
   }
@@ -40,14 +39,14 @@ describe('tunnel inlet security contract', () => {
   test('无 PIN → 登录页；伪造 loopback Host 不能免密', async () => {
     const { upstream, proxy } = await setup();
     try {
-      const noAuth = await fetchRaw(proxy.tunnelPort, '/');
+      const noAuth = await fetchRaw(proxy.inletPort, '/');
       assert.equal(noAuth.status, 200);
       assert.match(noAuth.body, /访问验证|PIN-protected/);
-      // 关键：隧道来源必为 loopback，攻击者伪造 Host: 127.0.0.1 试图按本机免密 → 仍被拦
-      const spoofed = await fetchRaw(proxy.tunnelPort, '/', { host: '127.0.0.1' });
+      // 关键：中继来源必为 loopback，攻击者伪造 Host: 127.0.0.1 试图按本机免密 → 仍被拦
+      const spoofed = await fetchRaw(proxy.inletPort, '/', { host: '127.0.0.1' });
       assert.equal(spoofed.status, 200);
       assert.match(spoofed.body, /访问验证|PIN-protected/);
-      assert.ok(!spoofed.body.includes('upstream host='), '绝不能穿透到上游');
+      assert.ok(!spoofed.body.includes('upstream host='), '不应到达上游');
     } finally {
       await proxy.close();
       upstream.close();
@@ -57,14 +56,14 @@ describe('tunnel inlet security contract', () => {
   test('?token=<PIN> → 通过并代理（Host 改写为上游权威）', async () => {
     const { upstream, proxy } = await setup();
     try {
-      const okRes = await fetchRaw(proxy.tunnelPort, `/?token=${PIN}`, { host: 'tunnel.example.com' });
+      const okRes = await fetchRaw(proxy.inletPort, `/?token=${PIN}`, { host: 'relay.example.com' });
       assert.equal(okRes.status, 200);
       assert.match(okRes.body, /upstream host=127\.0\.0\.1:\d+/);
       assert.match(okRes.body, /path=\//);
       // 登录 cookie 已种下：后续请求免 token
       const cookie = (okRes.headers['set-cookie'] ?? []).map((c) => c.split(';')[0]).join('; ');
       assert.match(cookie, /dsh_relay_auth=/);
-      const withCookie = await fetchRaw(proxy.tunnelPort, '/foo', { cookie });
+      const withCookie = await fetchRaw(proxy.inletPort, '/foo', { cookie });
       assert.equal(withCookie.status, 200);
       assert.match(withCookie.body, /path=\/foo/);
     } finally {
@@ -78,7 +77,7 @@ describe('tunnel inlet security contract', () => {
     try {
       let last;
       for (let i = 0; i < 7; i++) {
-        last = await fetchRaw(proxy.tunnelPort, '/?token=wrong000');
+        last = await fetchRaw(proxy.inletPort, '/?token=wrong000');
       }
       // GET 上的锁定表现为登录页锁定文案（429 仅用于 POST /auth/login 提交）
       assert.match(last.body, /尝试次数过多|Try again in/);

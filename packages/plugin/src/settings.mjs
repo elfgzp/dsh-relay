@@ -56,7 +56,7 @@ export function setPinCustom(which, on) {
 }
 
 // ---- NAS 中继 ----
-export const relayEnabled = () => read().relayEnabled === true;
+export const relayEnabled = () => accessMode() === 'relay';
 export function setRelayEnabled(on) { const s = read(); s.relayEnabled = !!on; write(s); return s.relayEnabled; }
 
 export const relayUrl = () => read().relayUrl ?? '';
@@ -102,14 +102,13 @@ export function setProxyPort(value) {
 }
 
 // ---- 接入方式 ----
-// mode: 'relay'（自建中继服务端）| 'tunnel'（外接隧道）| 'lan'（仅局域网）。
-// 兼容：老配置没有 mode 字段——relayEnabled=true 视为 'relay'，否则 'lan'，
-// 保证 0.3.x 用户升级后自动恢复行为与升级前完全一致。
-const MODES = new Set(['relay', 'tunnel', 'lan']);
+// 只有旧版没有 mode 字段时才参考 relayEnabled。遇到已移除或未知的模式，
+// 即使保留旧恢复标记与密钥也不能自动开启中继，局域网开关仍单独生效。
+const MODES = new Set(['relay', 'lan']);
 export function accessMode() {
   const s = read();
-  if (MODES.has(s.mode)) return s.mode;
-  return s.relayEnabled === true ? 'relay' : 'lan';
+  if (!Object.hasOwn(s, 'mode')) return s.relayEnabled === true ? 'relay' : 'lan';
+  return s.mode === 'relay' ? 'relay' : 'lan';
 }
 export function setAccessMode(mode) {
   if (!MODES.has(mode)) throw new Error(`未知接入方式 | unknown access mode: ${mode}`);
@@ -119,53 +118,6 @@ export function setAccessMode(mode) {
   s.relayEnabled = mode === 'relay';
   write(s);
   return mode;
-}
-
-// ---- 外接隧道配置（只有 frp 一种） ----
-// 形如 { tool: 'frp', binPath: '', config: { serverAddr, token, remotePort? } }
-// 密钥（frp token）随 settings.json 0600 落盘，与 relayToken 同级保护。
-// 0.4.x 及更早版本可能存过 cloudflared/natapp/custom 或 http/https 形态字段——
-// 读取时一律收敛到 frp 表单字段，未知字段丢弃，serverPort 并入地址（缺端口时）。
-const TOOL = 'frp';
-const FRP_FIELDS = new Set(['serverAddr', 'serverPort', 'token', 'remotePort', 'tlsDisable', 'useEncryption']);
-export function tunnelConfig() {
-  const t = read().tunnel;
-  const raw = t && typeof t === 'object' ? t : {};
-  const cfgIn = raw.config && typeof raw.config === 'object' ? raw.config : {};
-  const config = {};
-  for (const [k, v] of Object.entries(cfgIn)) {
-    if (FRP_FIELDS.has(k) && v !== null && v !== undefined && v !== '') config[k] = v;
-  }
-  return { tool: TOOL, binPath: typeof raw.binPath === 'string' ? raw.binPath : '', config };
-}
-export function setTunnelConfig({ binPath, config } = {}) {
-  const cur = tunnelConfig();
-  const s = read();
-  const next = {
-    tool: TOOL,
-    binPath: binPath !== undefined ? String(binPath ?? '').trim() : cur.binPath,
-    config: { ...cur.config, ...(config && typeof config === 'object' ? config : {}) },
-  };
-  // config 里显式传 null 表示删除该字段；非 frp 白名单字段一律拒收（防止旧客户端写入已废弃形态）
-  for (const [k, v] of Object.entries(next.config)) {
-    if (v === null || v === undefined || v === '' || !FRP_FIELDS.has(k)) delete next.config[k];
-  }
-  s.tunnel = next;
-  write(s);
-  return next;
-}
-
-// ---- 隧道注入端口（稳定回环口，外接隧道的转发目标） ----
-export function tunnelInletPort() {
-  const v = Number(read().tunnelInletPort);
-  return Number.isInteger(v) && v >= 1 && v <= 65535 ? v : 0;
-}
-export function setTunnelInletPort(value) {
-  const n = Number(value);
-  const s = read();
-  if (Number.isInteger(n) && n >= 1 && n <= 65535) s.tunnelInletPort = n; else delete s.tunnelInletPort;
-  write(s);
-  return tunnelInletPort();
 }
 
 // ---- 恢复出厂 ----

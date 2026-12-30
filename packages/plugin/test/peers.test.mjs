@@ -47,7 +47,7 @@ async function waitFor(fn, timeoutMs = 8000, step = 25) {
 /** 插件侧代理桩：不真起代理，只给 service 一个可用端口。 */
 const fakeProxy = {
   async createRelayProxy() {
-    return { port: PORT_PROXY, inletPort: PORT_PROXY, tunnelPort: 0, close: async () => {} };
+    return { port: PORT_PROXY, inletPort: PORT_PROXY, close: async () => {} };
   },
 };
 

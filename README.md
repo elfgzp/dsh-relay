@@ -1,8 +1,8 @@
 # <img src="assets/relay.png" alt="" width="34"> DSH Relay
 
-**多端会话**让你在一个 DeepSeek Harness 窗口里继续另一台电脑上的对话。 在笔记本上打开开发机的会话，旁边保留办公室电脑的草稿。切换设备时，模型、工作目录和工具都跟着会话走。
+**多端会话**让你在一个 DeepSeek Harness 窗口里继续另一台电脑上的对话。在笔记本上打开开发机的会话，旁边保留办公室电脑的草稿。切换设备时，模型、工作目录和工具都跟着会话走。
 
-[快速开始](#快速开始) · [多机配对](#连接两台电脑) · [安装包](https://github.com/elfgzp/dsh-relay/releases/download/v0.8.0/dsh-relay-0.8.0.tgz) · [English](README.en.md)
+[快速开始](#快速开始) · [多机配对](#连接两台电脑) · [安装包](https://github.com/elfgzp/dsh-relay/releases/download/v0.8.1/dsh-relay-0.8.1.tgz) · [English](README.en.md)
 
 ![工作区里同时打开办公室电脑和云端开发机，右侧展示开发机的插件弹窗](docs/assets/workspace-sessions/native-dialog.png)
 
@@ -15,13 +15,13 @@
 **DSH Desktop**　在「插件 → 添加插件」中粘贴下方完整地址，安装并启用。遇到重启提示时先保存草稿，再重启当前实例。
 
 ```text
-https://github.com/elfgzp/dsh-relay/releases/download/v0.8.0/dsh-relay-0.8.0.tgz
+https://github.com/elfgzp/dsh-relay/releases/download/v0.8.1/dsh-relay-0.8.1.tgz
 ```
 
 **DSH Web**　在运行 DSH 的机器上执行以下命令，然后重启对应实例。自定义配置请将 `web` 换成实际使用的配置名。
 
 ```sh
-dsh plugin --profile web add https://github.com/elfgzp/dsh-relay/releases/download/v0.8.0/dsh-relay-0.8.0.tgz
+dsh plugin --profile web add https://github.com/elfgzp/dsh-relay/releases/download/v0.8.1/dsh-relay-0.8.1.tgz
 ```
 
 安装完成后，在「设置」中可以看到 **DSH Relay**。插件市场里请核对来源 **elfgzp/dsh-relay#plugin**。npm 上的同名包来自其他作者，请使用上方完整链接。桌面版与 Web 版使用各自的配置。
@@ -32,9 +32,11 @@ dsh plugin --profile web add https://github.com/elfgzp/dsh-relay/releases/downlo
 | --- | --- | --- |
 | 手机在同一 Wi-Fi 下接着聊 | 电脑端「设置 → DSH Relay → 局域网直连」扫码 | 无 |
 | 在一台电脑上接着聊另一台电脑的会话 | [连接两台电脑](#连接两台电脑) | 一台共享的 HTTPS 中继 |
-| 手机从外网访问 | 连接中继后扫公网二维码，或[使用已有 frp](docs/tunnel.md) | HTTPS 中继或已有 frps |
+| 手机从外网访问 | 连接中继后扫公网二维码 | 一台可信的 HTTPS 中继 |
 
 **手机第一次打开要输什么？** 在目标电脑上找到刚才扫码的区域，点「访问密码 → 显示」。局域网和公网各有自己的 8 位 PIN，电脑重启后浏览器可能需要重新输入。局域网入口和密码默认开启，HTTP 只适合可信网络。不需要时关闭局域网入口。
+
+**从旧版本升级**　0.8.1 只提供局域网直连和自建 HTTPS 中继。原来使用外接穿透的用户需手动连接中继。升级不会自动切换到其他公网入口，原有局域网开关和 PIN 设置保持不变。
 
 ## 连接两台电脑
 
@@ -76,7 +78,7 @@ dsh plugin --profile web add https://github.com/elfgzp/dsh-relay/releases/downlo
 
 - [设备码、PIN 和权限常见问题](README.zh-CN.md) · [配对、撤销与恢复](docs/workspace-sessions.md) · [手机操作](docs/mobile-sessions.md)
 - [自建中继与旧版升级](docs/deploy-nas.md) · [部署验收](docs/acceptance-checklist.md) · [安全说明](SECURITY.md)
-- [0.8.0 安装与四端测试](docs/release-0.8.0.md) · [设备图标](docs/session-icons.md) · [四端互测](docs/four-device-sessions.md) · [原生会话](docs/native-conversations.md)
+- [0.8.1 安装与四端测试](docs/release-0.8.1.md) · [设备图标](docs/session-icons.md) · [四端互测](docs/four-device-sessions.md) · [原生会话](docs/native-conversations.md)
 - [插件包](packages/plugin/README.md) · [中继代码](packages/server/README.md) · [更新记录](CHANGELOG.md)
 
 本项目基于 [xiaohanqing/dsh-relay](https://github.com/xiaohanqing/dsh-relay) 开发，沿用 [MIT 许可](LICENSE)。此分支在手机访问的基础上增加设备组、工作区多端列表和并排原生会话。

@@ -19,7 +19,7 @@
 | Chrome | 点击申请，确认预设地址只读、显示完整指纹、隐藏重复提交入口，取消后可重新申请。未出现页面脚本错误 |
 | 重连 | 模拟目标离线、恢复、再离线。重连尝试峰值为每秒 2 次（3 秒滑动平均），RSS 增长 4.3 MB |
 
-本次未提供 `FRP_BIN`，独立的 frpc/frps 实机套件未执行。上述 CLI 验证覆盖安装和模块装载，没有启动真实桌面会话。自动接入的 HTTPS 和 WSS 来自本地集成测试。截图只证明插件设置页的展示与交互。
+上述 CLI 验证覆盖安装和模块装载，没有启动真实桌面会话。自动接入的 HTTPS 和 WSS 来自本地集成测试。截图只证明插件设置页的展示与交互。
 
 包 `dsh-relay-0.7.2-dev.ca.tgz` 的 SHA-256 为 `151159e9ae7e061a34d5b6df513f82ff01b57aaa1dd2d3a49b13fa6989c59cd9`。核验范围包括 `lib/index.js`、`client/client.js`、`cordis.patch.yml` 和 MIT 许可。
 
@@ -58,6 +58,8 @@ NODE_PATH="$fixture/node_modules" node scripts/check-settings.cjs --screenshot
 ```
 
 ## 设置页示例
+
+下图使用 0.8.1 客户端和合成申请数据，已重新检查申请、指纹显示和取消操作。[查看 0.8.1 安装与多端验证](release-0.8.1.md)
 
 ![插件设置页显示等待审批、申请指纹和取消入口，局域网入口关闭](assets/enrollment.png)
 

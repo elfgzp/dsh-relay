@@ -22,9 +22,7 @@
     "build:host": "node build-host.mjs",
     "build:client": "node client/build.mjs",
     "test": "node --test --test-timeout=60000 --test-force-exit \"test/*.test.mjs\"",
-    "test:frp": "node --test --test-timeout=60000 --test-force-exit test/frp-live.e2e.test.mjs",
-    "test:worst": "node test-local/worst-case.mjs",
-    "test:worst:tunnel": "node test-local/worst-case-tunnel.mjs"
+    "test:worst": "node test-local/worst-case.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.9",
@@ -44,8 +42,6 @@
     "mobile",
     "remote-access",
     "relay",
-    "tunnel",
-    "frp",
     "self-hosted",
     "nas",
     "multi-device",
@@ -61,7 +57,7 @@
     "url": "https://github.com/elfgzp/dsh-relay/issues"
   },
   "homepage": "https://github.com/elfgzp/dsh-relay#readme",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

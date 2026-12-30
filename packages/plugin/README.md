@@ -11,13 +11,13 @@
 **桌面版**　在「插件 → 添加插件」粘贴下方完整安装包地址，安装并启用。使用插件市场时请核对来源 **elfgzp/dsh-relay#plugin**。同名插件不能在一个配置中共存。
 
 ```text
-https://github.com/elfgzp/dsh-relay/releases/download/v0.8.0/dsh-relay-0.8.0.tgz
+https://github.com/elfgzp/dsh-relay/releases/download/v0.8.1/dsh-relay-0.8.1.tgz
 ```
 
 **Web 版**　在实际运行的配置中安装，再重启该 DSH 实例。以下命令适用于名为 `web` 的配置。
 
 ```sh
-dsh plugin --profile web add https://github.com/elfgzp/dsh-relay/releases/download/v0.8.0/dsh-relay-0.8.0.tgz
+dsh plugin --profile web add https://github.com/elfgzp/dsh-relay/releases/download/v0.8.1/dsh-relay-0.8.1.tgz
 ```
 
 ### 手机访问一台电脑

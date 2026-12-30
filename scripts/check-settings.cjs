@@ -29,6 +29,7 @@ async function check() {
       window.__ModuleLoader__ = { load({ factory }) {
         const mod = factory(name => {
           if (name === 'react') return React;
+          if (name === 'react-dom') return ReactDOM;
           throw Error(name);
         });
         const status = {
@@ -69,10 +70,17 @@ async function check() {
     assert.deepEqual(await page.evaluate(() => window.calls.find(x => x.endpoint === 'relay.enroll')), {
       channel: '/dsh-relay', endpoint: 'relay.enroll', payload: { url: 'https://relay.example.org:8443', code: '' },
     });
+    const content = await page.locator('#root').innerText();
+    assert.match(content, /自建服务端/);
+    assert.match(content, /局域网直连/);
+    assert.doesNotMatch(content, /frp|cloudflared|natapp|外接隧道/i);
+    assert.ok(await page.evaluate(() => window.calls.every(x => !x.endpoint.startsWith('tunnel.'))));
     if (process.argv.includes('--screenshot')) {
       mkdirSync(join(root, 'docs/assets'), { recursive: true });
       await page.locator('body').screenshot({ path: join(root, 'docs/assets/enrollment.png') });
     }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= window.innerWidth, undefined, { timeout: 3000 });
     await page.getByRole('button', { name: /取消申请/ }).click({ timeout: 3000 });
     await fingerprint.waitFor({ state: 'detached', timeout: 3000 });
     assert.equal(await button.isDisabled(), false);

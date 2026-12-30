@@ -44,7 +44,7 @@ async function secure(t, respond) {
 function fixture(t, cfg, extra = {}) {
   const service = createRelayService({
     home, dshPort: 1, port: 0, getLanEnabled: () => false,
-    getRelayConfig: () => cfg, getTunnelInletPort: () => 0, ...extra,
+    getRelayConfig: () => cfg, ...extra,
   });
   t.after(() => service.dispose());
   return service;
@@ -101,7 +101,7 @@ test('bad CA paths do not appear in status or silently use system defaults', asy
   assert.equal(JSON.stringify(redactStatus({ relayConfig: cfg })).includes(home), false);
 });
 
-test('LAN changes only rebind the main listener, leaving both inlets alone', async t => {
+test('LAN changes only rebind the main listener, keeping the relay inlet on loopback', async t => {
   const service = fixture(t, {});
   const p = await service.startProxy();
   const local = p.inlet.address().port;
@@ -111,7 +111,8 @@ test('LAN changes only rebind the main listener, leaving both inlets alone', asy
   await service.rebindLan(false);
   assert.equal(p.server.address().address, '127.0.0.1');
   assert.equal(p.inlet.address().port, local);
-  assert.equal(p.tunnelInlet.address().address, '127.0.0.1');
+  assert.equal(p.inlet.address().address, '127.0.0.1');
+  assert.equal('tunnelInlet' in p || 'tunnelPort' in p, false);
 });
 
 test('minimal enrollment RPC does not request PIN status, change CA or retarget trust', async t => {

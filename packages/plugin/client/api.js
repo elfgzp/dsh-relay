@@ -16,23 +16,12 @@ export const RELAY_ENDPOINTS = Object.freeze({
   relayEnroll: 'relay.enroll',
   relayEnrollState: 'relay.enrollState',
   relayEnrollCancel: 'relay.enroll.cancel',
-  tunnelStatus: 'tunnel.status',
-  tunnelDetect: 'tunnel.detect',
-  tunnelValidate: 'tunnel.validate',
-  tunnelInstall: 'tunnel.installTool',
-  tunnelSetConfig: 'tunnel.setConfig',
-  tunnelStart: 'tunnel.start',
-  tunnelStop: 'tunnel.stop',
 });
 
-const MODES = ['relay', 'tunnel', 'lan'];
-const TUNNEL_TOOLS = ['frp'];
-const TUNNEL_PHASES = ['idle', 'starting', 'running', 'backoff', 'error'];
+const MODES = ['relay', 'lan'];
 
 /** status 的浏览器可见字段兜底。 */
 export function redactStatus(s) {
-  const ts = s?.tunnelState && typeof s.tunnelState === 'object' ? s.tunnelState : {};
-  const tcfg = s?.tunnelConfig && typeof s.tunnelConfig === 'object' ? s.tunnelConfig : {};
   // 在线机器清单：老 host / 老服务端没有该字段 → 空兜底，选择器只显示「此计算机」不报错
   const rawPeers = Array.isArray(s?.peers) ? s.peers : [];
   return {
@@ -55,26 +44,6 @@ export function redactStatus(s) {
       url: typeof s?.relayConfig?.url === 'string' ? s.relayConfig.url : '',
       tokenSet: s?.relayConfig?.tokenSet === true,
       customCa: s?.relayConfig?.customCa === true,
-    },
-    // ---- 外接隧道 ----
-    tunnelInletPort: Number(s?.tunnelInletPort) > 0 ? Number(s.tunnelInletPort) : null,
-    tunnelRunning: s?.tunnelRunning === true,
-    tunnelUrl: s?.tunnelUrl ?? null,
-    tunnelQr: s?.tunnelQr ?? null,
-    tunnelState: {
-      phase: TUNNEL_PHASES.includes(ts.phase) ? ts.phase : 'idle',
-      tool: typeof ts.tool === 'string' ? ts.tool : '',
-      detail: typeof ts.detail === 'string' ? ts.detail : '',
-      publicUrl: typeof ts.publicUrl === 'string' ? ts.publicUrl : '',
-      attempts: Number.isFinite(ts.attempts) ? ts.attempts : 0,
-      nextRetryAt: Number.isFinite(ts.nextRetryAt) ? ts.nextRetryAt : null,
-      pid: ts.pid ?? null,
-      logs: Array.isArray(ts.logs) ? ts.logs : [],
-    },
-    tunnelConfig: {
-      tool: TUNNEL_TOOLS.includes(tcfg.tool) ? tcfg.tool : 'frp',
-      binPath: typeof tcfg.binPath === 'string' ? tcfg.binPath : '',
-      config: tcfg.config && typeof tcfg.config === 'object' ? tcfg.config : {},
     },
     accessToken: s?.accessToken ?? null,
     lanToken: s?.lanToken ?? null,

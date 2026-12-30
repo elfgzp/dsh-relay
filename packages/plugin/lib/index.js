@@ -2271,7 +2271,7 @@ var require_websocket = __commonJS({
     var EventEmitter = __require("events");
     var https = __require("https");
     var http = __require("http");
-    var net3 = __require("net");
+    var net2 = __require("net");
     var tls = __require("tls");
     var { randomBytes: randomBytes2, createHash: createHash4 } = __require("crypto");
     var { Duplex, Readable } = __require("stream");
@@ -3028,12 +3028,12 @@ var require_websocket = __commonJS({
     }
     function netConnect(options) {
       options.path = options.socketPath;
-      return net3.connect(options);
+      return net2.connect(options);
     }
     function tlsConnect(options) {
       options.path = void 0;
       if (!options.servername && options.servername !== "") {
-        options.servername = net3.isIP(options.host) ? "" : options.host;
+        options.servername = net2.isIP(options.host) ? "" : options.host;
       }
       return tls.connect(options);
     }
@@ -8251,9 +8251,9 @@ var require_lib = __commonJS({
 });
 
 // src/index.js
-import { readFileSync as readFileSync5, writeFileSync as writeFileSync6, mkdirSync as mkdirSync7 } from "node:fs";
-import { join as join7, dirname as dirname4 } from "node:path";
-import { homedir as homedir5 } from "node:os";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync4, mkdirSync as mkdirSync4 } from "node:fs";
+import { join as join3, dirname as dirname4 } from "node:path";
+import { homedir as homedir3 } from "node:os";
 import { randomInt as randomInt2 } from "node:crypto";
 
 // src/native-target.mjs
@@ -8628,9 +8628,9 @@ function nativeBrowser(win) {
 // src/service.mjs
 var import_qrcode = __toESM(require_lib(), 1);
 import { networkInterfaces as networkInterfaces2, hostname as osHostname, platform as osPlatform, arch as osArch } from "node:os";
-import { readFileSync as readFileSync2, rmSync as rmSync2, mkdirSync as mkdirSync4, writeFileSync as writeFileSync3, existsSync as existsSync3 } from "node:fs";
-import { join as join5, dirname } from "node:path";
-import { homedir as homedir3 } from "node:os";
+import { readFileSync as readFileSync2, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { homedir } from "node:os";
 import { createHash as createHash2 } from "node:crypto";
 
 // src/enrollment.mjs
@@ -8908,10 +8908,7 @@ function createRelayProxy({
   auth = null,
   lanAccessEnabled = () => true,
   launchToken = () => "",
-  injectPolyfills = true,
-  tunnelPort = null,
-  log = () => {
-  }
+  injectPolyfills = true
 } = {}) {
   const limiter = auth ? createRateLimiter() : null;
   const handshake = createHandshakeTracker();
@@ -9233,69 +9230,31 @@ function createRelayProxy({
   });
   inlet.on("upgrade", (req, socket, head) => handleUpgrade(req, socket, head, true));
   track(inlet);
-  const tunnelInlet = typeof tunnelPort === "number" && tunnelPort >= 0 ? createServer((req, res) => handleRequest(req, res, true)) : null;
-  if (tunnelInlet) {
-    tunnelInlet.on("upgrade", (req, socket, head) => handleUpgrade(req, socket, head, true));
-    track(tunnelInlet);
-  }
-  function listenWithFallback(srv, want, bindHost) {
-    return new Promise((resolvePort, rejectPort) => {
-      let retries = 10;
-      let current = want;
-      const onError = (err) => {
-        if (err?.code === "EADDRINUSE" && retries > 0) {
-          retries -= 1;
-          current += 1;
-          srv.listen(current, bindHost, onListening);
-          return;
-        }
-        srv.removeListener("error", onError);
-        rejectPort(err);
-      };
-      const onListening = () => {
-        srv.removeListener("error", onError);
-        resolvePort(srv.address()?.port ?? current);
-      };
-      srv.on("error", onError);
-      srv.listen(current, bindHost, onListening);
-    });
-  }
   const listeners = [server, inlet];
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     inlet.once("error", reject);
     server.listen(port, host, () => {
       inlet.listen(0, "127.0.0.1", () => {
-        const finish = (resolvedTunnelPort) => {
-          resolve({
-            server,
-            inlet,
-            tunnelInlet,
-            port: server.address().port,
-            inletPort: inlet.address().port,
-            tunnelPort: resolvedTunnelPort,
-            // 未启用时为 null
-            close: () => new Promise((r) => {
-              for (const s of sockets) {
-                try {
-                  s.destroy();
-                } catch {
-                }
+        resolve({
+          server,
+          inlet,
+          port: server.address().port,
+          inletPort: inlet.address().port,
+          close: () => new Promise((r) => {
+            for (const s of sockets) {
+              try {
+                s.destroy();
+              } catch {
               }
-              let n = listeners.length;
-              const done = () => {
-                if (--n === 0) r();
-              };
-              for (const l of listeners) l.close(done);
-            })
-          });
-        };
-        if (!tunnelInlet) return finish(null);
-        listenWithFallback(tunnelInlet, tunnelPort, "127.0.0.1").then((resolved) => {
-          tunnelInlet.on("error", (err) => log(`dsh-relay: tunnel inlet error: ${err?.message ?? err}`));
-          listeners.push(tunnelInlet);
-          finish(resolved);
-        }).catch(reject);
+            }
+            let n = listeners.length;
+            const done = () => {
+              if (--n === 0) r();
+            };
+            for (const l of listeners) l.close(done);
+          })
+        });
       });
     });
   });
@@ -9985,814 +9944,6 @@ var RelayClient = class {
   }
 };
 
-// src/tunnel.mjs
-import { spawn as spawn3 } from "node:child_process";
-import { mkdirSync as mkdirSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join4 } from "node:path";
-
-// src/tunnels/frp.mjs
-import { spawn as spawn2 } from "node:child_process";
-import { mkdirSync as mkdirSync2, writeFileSync } from "node:fs";
-import { join as join3 } from "node:path";
-
-// src/tunnels/resolve-bin.mjs
-import { existsSync, accessSync, constants as fsConstants } from "node:fs";
-import net2 from "node:net";
-import { delimiter, isAbsolute as isAbsolute2, join, resolve as resolvePath } from "node:path";
-import { homedir, platform } from "node:os";
-function isExecutable(p) {
-  try {
-    accessSync(p, fsConstants.X_OK);
-    return existsSync(p);
-  } catch {
-    return false;
-  }
-}
-function resolveBin(name2, override = "") {
-  const exeNames = platform() === "win32" ? [`${name2}.exe`, `${name2}.cmd`, `${name2}.bat`, name2] : [name2];
-  const o = String(override ?? "").trim();
-  if (o) {
-    const p = resolvePath(o);
-    if (existsSync(p) && isExecutable(p)) return { bin: p };
-    return { bin: null, reason: `\u6307\u5B9A\u7684\u7A0B\u5E8F\u8DEF\u5F84\u4E0D\u5B58\u5728\u6216\u4E0D\u53EF\u6267\u884C\uFF1A${o} | overridden binary not found or not executable` };
-  }
-  const dirs = [
-    ...(process.env.PATH ?? "").split(delimiter).filter(Boolean),
-    join(process.env.DSH_HOME ?? join(homedir(), ".dsh"), "dsh-relay", "bin")
-    // 插件托管下载目录（一键安装落点）
-  ];
-  for (const dir of dirs) {
-    for (const n of exeNames) {
-      const p = isAbsolute2(n) ? n : join(dir, n);
-      if (existsSync(p) && isExecutable(p)) return { bin: p };
-    }
-  }
-  const managed = dirs[dirs.length - 1];
-  return {
-    bin: null,
-    reason: `\u672A\u627E\u5230 ${name2}\uFF08\u5DF2\u67E5\u627E PATH \u548C\u6258\u7BA1\u76EE\u5F55 ${managed}\uFF09\u3002\u53EF\u70B9\u300C\u4E00\u952E\u4E0B\u8F7D\u300D\uFF0C\u6216\u5B89\u88C5\u540E\u91CD\u8BD5\uFF1B\u82E5\u521A\u4E0B\u8F7D\u7684\u6587\u4EF6\u6D88\u5931\uFF0C\u591A\u534A\u88AB\u6740\u6BD2\u8F6F\u4EF6\u9694\u79BB\uFF0C\u8BF7\u628A\u8BE5\u76EE\u5F55\u52A0\u5165\u767D\u540D\u5355 | ${name2} not found in PATH or ${managed}; use one-click download, or whitelist the folder if your antivirus quarantined it`
-  };
-}
-function freeLoopbackPort() {
-  return new Promise((res, rej) => {
-    const srv = net2.createServer();
-    srv.unref();
-    srv.on("error", rej);
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address();
-      srv.close(() => res(port));
-    });
-  });
-}
-
-// src/tunnels/frp-install.mjs
-import { spawn } from "node:child_process";
-import { mkdirSync, existsSync as existsSync2, rmSync, chmodSync, copyFileSync, renameSync, statSync as statSync2, readdirSync } from "node:fs";
-import { join as join2 } from "node:path";
-import { homedir as homedir2, platform as platform2, arch, tmpdir } from "node:os";
-var FRP_VERSION = "0.61.2";
-var DOWNLOAD_TIMEOUT_MS = 3e5;
-var EXTRACT_TIMEOUT_MS = 6e4;
-var MIN_ARCHIVE_BYTES = 1e6;
-var MIN_FRPC_BYTES = 5e6;
-function frpArchiveName(p = platform2(), a = arch()) {
-  if (p !== "win32" && p !== "linux" && p !== "darwin") {
-    throw new Error(`\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u5B89\u88C5\u7684\u5E73\u53F0\uFF1A${p}\uFF0C\u8BF7\u624B\u52A8\u4E0B\u8F7D frpc | auto-install unsupported on ${p}`);
-  }
-  const goArch = a === "x64" ? "amd64" : a;
-  if (goArch !== "amd64" && goArch !== "arm64") {
-    throw new Error(`\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u5B89\u88C5\u7684\u67B6\u6784\uFF1A${a}\uFF0C\u8BF7\u624B\u52A8\u4E0B\u8F7D frpc | auto-install unsupported on ${a}`);
-  }
-  const plat = p === "win32" ? "windows" : p;
-  return `frp_${FRP_VERSION}_${plat}_${goArch}.${p === "win32" ? "zip" : "tar.gz"}`;
-}
-function frpDownloadUrl(p = platform2(), a = arch()) {
-  return `https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/${frpArchiveName(p, a)}`;
-}
-function managedBinDir(home) {
-  const base = home ?? process.env.DSH_HOME ?? join2(homedir2(), ".dsh");
-  return join2(base, "dsh-relay", "bin");
-}
-function managedFrpcPath(home) {
-  return join2(managedBinDir(home), platform2() === "win32" ? "frpc.exe" : "frpc");
-}
-function proxyFromEnv() {
-  return process.env.HTTPS_PROXY ?? process.env.https_proxy ?? process.env.HTTP_PROXY ?? process.env.http_proxy ?? "";
-}
-function runBounded({ bin, args, timeoutMs, onStderr, spawn: spawnFn = spawn }) {
-  return new Promise((res) => {
-    let p;
-    try {
-      p = spawnFn(bin, args, { windowsHide: true });
-    } catch (err) {
-      res({ ok: false, detail: err.message });
-      return;
-    }
-    let out = "";
-    let done = false;
-    const finish = (ok, detail) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      try {
-        p.kill("SIGKILL");
-      } catch {
-      }
-      res({ ok, detail: detail ?? out.slice(-300) });
-    };
-    const timer = setTimeout(() => finish(false, `timeout after ${Math.round(timeoutMs / 1e3)}s`), timeoutMs);
-    p.stdout?.setEncoding?.("utf8");
-    p.stderr?.setEncoding?.("utf8");
-    p.stderr?.on("data", (d) => {
-      out += d;
-      onStderr?.(d);
-    });
-    p.stdout?.on("data", (d) => {
-      out += d;
-    });
-    p.on("error", (err) => finish(false, err.message));
-    p.on("exit", (code) => finish(code === 0));
-  });
-}
-async function downloadTo({ url, dest, spawnImpl, fetchImpl, onStderr }) {
-  const curlBin = platform2() === "win32" ? "curl.exe" : "curl";
-  const proxy = proxyFromEnv();
-  const r = await runBounded({
-    bin: curlBin,
-    args: ["-fL", "--connect-timeout", "15", "-o", dest, ...proxy ? ["--proxy", proxy] : [], url],
-    timeoutMs: DOWNLOAD_TIMEOUT_MS,
-    onStderr,
-    ...spawnImpl ? { spawn: spawnImpl } : {}
-  });
-  if (r.ok && existsSync2(dest) && statSync2(dest).size >= MIN_ARCHIVE_BYTES) return { via: "curl" };
-  const fetchFn = fetchImpl ?? globalThis.fetch;
-  const res = await fetchFn(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`\u4E0B\u8F7D\u5931\u8D25\uFF1AHTTP ${res.status} | download failed: HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < MIN_ARCHIVE_BYTES) throw new Error("\u4E0B\u8F7D\u5185\u5BB9\u5F02\u5E38\uFF08\u8FC7\u5C0F\uFF09 | downloaded payload too small");
-  const { writeFileSync: writeFileSync7 } = await import("node:fs");
-  writeFileSync7(dest, buf);
-  return { via: "fetch" };
-}
-async function downloadFrpc({ home, log = () => {
-}, hooks = {} } = {}) {
-  const spawnImpl = hooks.spawnImpl;
-  const extractImpl = hooks.extractImpl;
-  const bin = managedFrpcPath(home);
-  if (existsSync2(bin)) return { bin, already: true };
-  const url = frpDownloadUrl();
-  const work = join2(tmpdir(), `dsh-relay-frp-dl-${(hooks.nowImpl ?? Date.now)()}`);
-  const archive = join2(work, frpArchiveName());
-  try {
-    mkdirSync(work, { recursive: true });
-    log(`dsh-relay: downloading frpc from ${url}`);
-    await downloadTo({ url, dest: archive, ...spawnImpl ? { spawnImpl } : {}, ...hooks.fetchImpl ? { fetchImpl: hooks.fetchImpl } : {} });
-    if (extractImpl) {
-      await extractImpl(archive, work);
-    } else {
-      const tarBin = platform2() === "win32" ? "tar.exe" : "tar";
-      const r = await runBounded({
-        bin: tarBin,
-        args: platform2() === "win32" ? ["-xf", archive, "-C", work] : ["-xzf", archive, "-C", work],
-        timeoutMs: EXTRACT_TIMEOUT_MS,
-        ...spawnImpl ? { spawn: spawnImpl } : {}
-      });
-      if (!r.ok) throw new Error(`\u89E3\u538B\u5931\u8D25\uFF1A${r.detail} | extraction failed`);
-    }
-    const exe = platform2() === "win32" ? "frpc.exe" : "frpc";
-    let found = null;
-    for (const name2 of readdirSync(work)) {
-      const dir = join2(work, name2);
-      try {
-        if (!statSync2(dir).isDirectory()) continue;
-        const cand = join2(dir, exe);
-        if (existsSync2(cand) && statSync2(cand).size >= MIN_FRPC_BYTES) {
-          found = cand;
-          break;
-        }
-      } catch {
-      }
-    }
-    if (!found) throw new Error("\u89E3\u538B\u7ED3\u679C\u4E2D\u6CA1\u6709 frpc | frpc not found in the extracted archive");
-    mkdirSync(managedBinDir(home), { recursive: true });
-    try {
-      renameSync(found, bin);
-    } catch {
-      copyFileSync(found, bin);
-    }
-    if (platform2() !== "win32") {
-      try {
-        chmodSync(bin, 493);
-      } catch {
-      }
-    }
-    log(`dsh-relay: frpc installed at ${bin}`);
-    return { bin, already: false };
-  } finally {
-    try {
-      rmSync(work, { recursive: true, force: true });
-    } catch {
-    }
-  }
-}
-
-// src/tunnels/frp.mjs
-var TOOL = "frpc";
-var PROXY_NAME = "dsh-relay";
-var LOGIN_TIMEOUT_MS = 15e3;
-var PROXY_TIMEOUT_MS = 6e3;
-function tomlStr(v) {
-  return JSON.stringify(String(v ?? ""));
-}
-function parseServerAddr(value) {
-  let v = String(value ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  if (!v) throw new Error("\u8BF7\u586B\u5199 frps \u670D\u52A1\u5668\u5730\u5740 | frps server address required");
-  let host = v;
-  let port = 7e3;
-  const v6 = v.match(/^\[([^\]]+)\](?::(\d+))?$/);
-  if (v6) {
-    host = v6[1];
-    if (v6[2]) port = Number(v6[2]);
-  } else {
-    const i = v.lastIndexOf(":");
-    if (i > 0) {
-      const p = Number(v.slice(i + 1));
-      if (!Number.isInteger(p) || p < 1 || p > 65535) {
-        throw new Error(`\u7AEF\u53E3\u65E0\u6548\uFF1A${v.slice(i + 1)}\uFF081-65535\uFF09 | invalid port`);
-      }
-      host = v.slice(0, i);
-      port = p;
-    }
-  }
-  if (!host) throw new Error("\u8BF7\u586B\u5199 frps \u670D\u52A1\u5668\u5730\u5740 | frps server address required");
-  return { host, port };
-}
-function buildFrpcToml({ config, localPort, adminPort, logFile }) {
-  const c = config ?? {};
-  const token = String(c.token ?? "").trim();
-  if (!token) throw new Error("\u8BF7\u586B\u5199 frps \u9274\u6743 token | frps auth token required");
-  let addr = String(c.serverAddr ?? "").trim();
-  if (addr && !addr.includes(":") && Number(c.serverPort) > 0) addr = `${addr}:${Number(c.serverPort)}`;
-  const { host, port } = parseServerAddr(addr);
-  const remotePort = Number(c.remotePort) > 0 ? Math.floor(Number(c.remotePort)) : 0;
-  const lines = [
-    `serverAddr = ${tomlStr(host)}`,
-    `serverPort = ${port}`,
-    `auth.token = ${tomlStr(token)}`,
-    `loginFailExit = false`,
-    `transport.tls.enable = ${c.tlsDisable === true ? "false" : "true"}`,
-    `webServer.addr = "127.0.0.1"`,
-    `webServer.port = ${adminPort}`,
-    `log.to = ${tomlStr(logFile)}`,
-    `log.level = "info"`,
-    `log.maxDays = 3`,
-    ``,
-    `[[proxies]]`,
-    `name = "${PROXY_NAME}"`,
-    `type = "tcp"`,
-    `localIP = "127.0.0.1"`,
-    `localPort = ${localPort}`,
-    `remotePort = ${remotePort}`
-  ];
-  if (c.useEncryption !== false) lines.push(`transport.useEncryption = true`);
-  return `${lines.join("\n")}
-`;
-}
-function derivePublicUrl(config = {}) {
-  let addr = String(config?.serverAddr ?? "").trim();
-  if (addr && !addr.includes(":") && Number(config?.serverPort) > 0) addr = `${addr}:${Number(config.serverPort)}`;
-  const remotePort = Number(config?.remotePort) > 0 ? Math.floor(Number(config.remotePort)) : 0;
-  if (!addr || !remotePort) return "";
-  try {
-    const { host } = parseServerAddr(addr);
-    return `http://${host}:${remotePort}`;
-  } catch {
-    return "";
-  }
-}
-function publicUrlFromAdminStatus(statusJson, config = {}) {
-  const list = statusJson?.proxies;
-  if (!Array.isArray(list)) return null;
-  const p = list.find((x) => x?.name === PROXY_NAME) ?? list[0];
-  if (!p || p.status !== "running") return null;
-  const m = String(p.remote_addr ?? "").match(/:(\d+)\s*$/);
-  if (!m) return null;
-  let addr = String(config?.serverAddr ?? "").trim();
-  if (addr && !addr.includes(":") && Number(config?.serverPort) > 0) addr = `${addr}:${Number(config.serverPort)}`;
-  try {
-    const { host } = parseServerAddr(addr);
-    return `http://${host}:${Number(m[1])}`;
-  } catch {
-    return null;
-  }
-}
-async function pollPublicUrl({ adminPort, config, fetchImpl = globalThis.fetch }) {
-  if (!adminPort) return null;
-  try {
-    const res = await fetchImpl(`http://127.0.0.1:${adminPort}/api/status`, { signal: AbortSignal.timeout(2e3) });
-    if (!res.ok) return null;
-    return publicUrlFromAdminStatus(await res.json(), config);
-  } catch {
-    return null;
-  }
-}
-function runProbe({ bin, args, timeoutMs, decide, spawnImpl }) {
-  return new Promise((res) => {
-    let out = "";
-    let p;
-    try {
-      p = spawnImpl(bin, args, { windowsHide: true });
-    } catch (err) {
-      res({ code: -1, out: `spawn: ${err.message}` });
-      return;
-    }
-    let done = false;
-    const finish = (code) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      try {
-        p.kill("SIGKILL");
-      } catch {
-      }
-      res({ code, out });
-    };
-    const timer = setTimeout(() => finish("timeout"), timeoutMs);
-    const onData = (d) => {
-      out += d;
-      if (decide(out)) finish("matched");
-    };
-    p.stdout?.setEncoding?.("utf8");
-    p.stderr?.setEncoding?.("utf8");
-    p.stdout?.on("data", onData);
-    p.stderr?.on("data", onData);
-    p.on("error", (err) => {
-      out += `
-${err.message}`;
-      finish("error");
-    });
-    p.on("exit", (code) => {
-      done ? null : (done = true, clearTimeout(timer), res({ code: code ?? -1, out }));
-    });
-  });
-}
-var LOGIN_OK_RE = /login to server success/i;
-async function validateFrp({ bin, config, localPort, dir, adminPort, spawnImpl = spawn2, fetchImpl }) {
-  let toml;
-  try {
-    toml = buildFrpcToml({ config, localPort, adminPort, logFile: join3(dir, "validate.log") });
-  } catch (err) {
-    return { ok: false, detail: err.message, url: "", logs: [] };
-  }
-  const logs = [];
-  try {
-    mkdirSync2(dir, { recursive: true });
-  } catch (err) {
-    return { ok: false, detail: `\u65E0\u6CD5\u521B\u5EFA\u9A8C\u8BC1\u5DE5\u4F5C\u76EE\u5F55\uFF1A${err.message}`, url: "", logs };
-  }
-  const tomlPath = join3(dir, "frpc-validate.toml");
-  try {
-    writeFileSync(tomlPath, toml, { mode: 384 });
-  } catch (err) {
-    return { ok: false, detail: `\u65E0\u6CD5\u5199\u5165\u9A8C\u8BC1\u914D\u7F6E ${tomlPath}\uFF1A${err.message}`, url: "", logs };
-  }
-  const v = await runProbe({
-    bin,
-    args: ["verify", "-c", tomlPath],
-    timeoutMs: 15e3,
-    decide: () => false,
-    // verify 没有"成功行"，等进程自然退出
-    spawnImpl
-  });
-  if (v.code === "error") {
-    return { ok: false, detail: `\u65E0\u6CD5\u6267\u884C frpc\uFF1A${v.out.trim().slice(-300)}`, url: "", logs };
-  }
-  if (typeof v.code === "number" && v.code !== 0) {
-    return { ok: false, detail: `frpc verify \u6821\u9A8C\u5931\u8D25\uFF1A${v.out.trim().slice(-400) || `exit ${v.code}`}`, url: "", logs: v.out.trim().split("\n").slice(-8) };
-  }
-  const probeToml = toml.replace(/^loginFailExit = false$/m, "loginFailExit = true").replace(/^log\.to = .*$/m, "").replace(/\n{3,}/g, "\n\n");
-  const probePath = join3(dir, "frpc-probe.toml");
-  try {
-    writeFileSync(probePath, probeToml, { mode: 384 });
-  } catch (err) {
-    return { ok: false, detail: `\u65E0\u6CD5\u5199\u5165\u63A2\u9488\u914D\u7F6E\uFF1A${err.message}`, url: "", logs };
-  }
-  const login = await runProbe({
-    bin,
-    args: ["-c", probePath],
-    timeoutMs: LOGIN_TIMEOUT_MS,
-    decide: (out) => LOGIN_OK_RE.test(out),
-    spawnImpl
-  });
-  if (!LOGIN_OK_RE.test(login.out)) {
-    const tail = login.out.trim().split("\n").filter(Boolean).slice(-4).join("\uFF1B");
-    const detail = login.code === "timeout" ? `\u65E0\u6CD5\u8FDE\u63A5 frps\uFF08${Math.round(LOGIN_TIMEOUT_MS / 1e3)}s \u5185\u672A\u767B\u5F55\u6210\u529F\uFF09${tail ? `\uFF1A${tail}` : ""}` : `\u767B\u5F55 frps \u5931\u8D25${tail ? `\uFF1A${tail}` : `\uFF08exit ${login.code}\uFF09`}`;
-    return { ok: false, detail, url: "", logs: login.out.trim().split("\n").slice(-8) };
-  }
-  const t0 = Date.now();
-  while (Date.now() - t0 < PROXY_TIMEOUT_MS) {
-    const url = await pollPublicUrl({ adminPort, config, fetchImpl });
-    if (url) return { ok: true, detail: "", url, logs: [] };
-    await new Promise((r) => setTimeout(r, 600));
-  }
-  return {
-    ok: false,
-    detail: "token \u6709\u6548\uFF0C\u5DF2\u767B\u5F55 frps\uFF1B\u4F46\u4EE3\u7406\u672A\u5728\u9884\u671F\u65F6\u95F4\u5185\u5C31\u7EEA\uFF08remotePort \u53EF\u80FD\u88AB\u5360\u7528\uFF09",
-    url: "",
-    logs: []
-  };
-}
-var frp = {
-  id: "frp",
-  label: "frp",
-  wantsAdminPort: true,
-  docs: {
-    zh: "\u590D\u7528\u4F60\uFF08\u6216\u670B\u53CB\uFF09\u5DF2\u6709\u7684 frp \u670D\u52A1\uFF1A\u586B frps \u5730\u5740\u548C token \u4E24\u4E2A\u5FC5\u586B\u9879\u5373\u53EF\uFF0C\u9A8C\u8BC1\u901A\u8FC7\u540E\u4E00\u952E\u542F\u52A8\u3002\u8FDC\u7A0B\u7AEF\u53E3\u7559\u7A7A\u5219\u7531 frps \u968F\u673A\u5206\u914D\uFF08\u81EA\u52A8\u53D1\u73B0\uFF09\u3002",
-    en: "Reuse an existing frp server: just the frps address and token \u2014 validated live before start. Leave the remote port empty to let frps assign one (auto-discovered).",
-    download: {
-      zh: "\u672A\u627E\u5230 frpc\uFF1A\u4ECE frp \u5B98\u65B9\uFF08\u56FD\u5185\u6E90 gofrp.net\uFF0C\u5907\u7528 GitHub Releases\uFF09\u4E0B\u8F7D\u540E\u653E\u8FDB PATH\uFF0C\u6216\u5728\u9AD8\u7EA7\u91CC\u586B\u5199\u5B8C\u6574\u8DEF\u5F84\u3002",
-      en: "frpc not found: download from gofrp.org (or GitHub Releases), put it on PATH, or set the full path under Advanced."
-    },
-    downloadUrl: "https://gofrp.org/zh-cn/docs/download/"
-  },
-  resolveBin(config = {}) {
-    return resolveBin(TOOL, config?.binPath);
-  },
-  /** 一键托管安装：机器上没有 frpc 时自动下载到 $DSH_HOME/dsh-relay/bin/（幂等）。 */
-  managedInstall({ home, log, hooks } = {}) {
-    return downloadFrpc({ home, ...log ? { log } : {}, ...hooks ? { hooks } : {} });
-  },
-  /** 纯函数：产出落盘文件与启动参数（不碰文件系统，便于单测）。 */
-  launch({ config = {}, localPort, dir, adminPort }) {
-    const toml = buildFrpcToml({ config, localPort, adminPort, logFile: join3(dir, "frpc.log") });
-    return {
-      args: ["-c", join3(dir, "frpc.toml")],
-      env: null,
-      files: [{ path: join3(dir, "frpc.toml"), content: toml }]
-    };
-  },
-  /** 启动前预检：frpc verify 校验配置合法性（版本过老没有 verify 时跳过并提示）。 */
-  async verify({ bin, files, spawnImpl }) {
-    const toml = files?.find((f) => f.path.endsWith(".toml"));
-    if (!toml) return { ok: true };
-    return await new Promise((res) => {
-      let out = "";
-      let p;
-      try {
-        p = spawnImpl(bin, ["verify", "-c", toml.path], { timeout: 15e3 });
-      } catch (err) {
-        res({ ok: false, detail: `\u65E0\u6CD5\u6267\u884C frpc\uFF1A${err.message}` });
-        return;
-      }
-      p.stdout?.on("data", (d) => {
-        out += d;
-      });
-      p.stderr?.on("data", (d) => {
-        out += d;
-      });
-      p.on("error", (err) => {
-        res({ ok: true, note: `frpc verify \u4E0D\u53EF\u7528\uFF08${err.message}\uFF09\uFF0C\u8DF3\u8FC7\u9884\u68C0` });
-      });
-      p.on("exit", (code) => {
-        if (code === 0) res({ ok: true });
-        else res({ ok: false, detail: `frpc verify \u6821\u9A8C\u5931\u8D25\uFF1A${out.trim().slice(-400) || `exit ${code}`}` });
-      });
-    });
-  },
-  derivePublicUrl,
-  pollPublicUrl,
-  validate: validateFrp
-};
-
-// src/tunnels/index.mjs
-var ADAPTERS = { frp };
-function getAdapter(id2) {
-  return ADAPTERS[id2] ?? null;
-}
-function listAdapters() {
-  return Object.values(ADAPTERS);
-}
-
-// src/tunnel.mjs
-var BACKOFF_BASE_MS = 1e3;
-var BACKOFF_CAP_MS = 6e4;
-var STABLE_RESET_MS = 6e4;
-var KILL_GRACE_MS_DEFAULT = 5e3;
-var LOG_LINES_MAX = 50;
-var URL_POLL_MS = 3e3;
-var URL_POLL_MAX = 200;
-function backoffMs2(attempt) {
-  const raw = Math.min(BACKOFF_BASE_MS * 2 ** Math.max(0, attempt - 1), BACKOFF_CAP_MS);
-  return Math.min(Math.floor(raw * (0.8 + Math.random() * 0.4)), BACKOFF_CAP_MS);
-}
-function createTunnelManager({ home, localPort, onChange = () => {
-}, log = () => {
-}, hooks = {} }) {
-  const spawnImpl = hooks.spawnImpl ?? spawn3;
-  const killImpl = hooks.killImpl ?? defaultKill;
-  const nowImpl = hooks.nowImpl ?? Date.now;
-  const freePortImpl = hooks.freePortImpl ?? freeLoopbackPort;
-  const fetchImpl = hooks.fetchImpl ?? null;
-  const killGraceMs = hooks.killGraceMs ?? KILL_GRACE_MS_DEFAULT;
-  const logInfo = (...a) => (log.info ?? log.log).call(log, ...a);
-  const logWarn = (...a) => {
-    if (typeof log.warn === "function") log.warn(...a);
-    else console.warn(...a);
-  };
-  function defaultKill(pid, sig) {
-    try {
-      process.kill(-pid, sig);
-    } catch {
-    }
-  }
-  let stopped = true;
-  let adapter = null;
-  let cfg = null;
-  let bin = "";
-  let child = null;
-  let attempt = 0;
-  let startedAt = 0;
-  let retryTimer = null;
-  let killTimer = null;
-  let urlPollTimer = null;
-  let exiting = false;
-  let outBuf = "";
-  const logs = [];
-  let snap = {
-    phase: "idle",
-    // idle | starting | running | backoff | error
-    tool: "",
-    detail: "",
-    publicUrl: "",
-    attempts: 0,
-    nextRetryAt: null,
-    pid: null,
-    binPath: "",
-    logs: []
-  };
-  function emit(patch) {
-    snap = { ...snap, ...patch, logs: logs.slice(-8) };
-    onChange({ ...snap });
-  }
-  function pushLog(line) {
-    const t = String(line ?? "").replace(/\s+$/, "");
-    if (!t) return;
-    logs.push(t);
-    if (logs.length > LOG_LINES_MAX) logs.shift();
-    const found = adapter?.parseLine?.(t);
-    if (found?.publicUrl && found.publicUrl !== snap.publicUrl) {
-      emit({ publicUrl: found.publicUrl, detail: `\u5DF2\u83B7\u53D6\u516C\u7F51\u5730\u5740 ${found.publicUrl}` });
-      logInfo(`dsh-relay: tunnel public url ${found.publicUrl}`);
-    }
-  }
-  function onOutput(chunk) {
-    outBuf += chunk;
-    let idx;
-    while ((idx = outBuf.indexOf("\n")) >= 0) {
-      pushLog(outBuf.slice(0, idx));
-      outBuf = outBuf.slice(idx + 1);
-    }
-    if (outBuf.length > 16 * 1024) {
-      pushLog(outBuf);
-      outBuf = "";
-    }
-  }
-  function stopUrlPoll() {
-    if (urlPollTimer) {
-      clearTimeout(urlPollTimer);
-      urlPollTimer = null;
-    }
-  }
-  function startUrlPoll(adminPort, config) {
-    if (typeof adapter?.pollPublicUrl !== "function" || !adminPort) return;
-    stopUrlPoll();
-    let attempts = 0;
-    const tick = async () => {
-      urlPollTimer = null;
-      if (stopped || !child) return;
-      if (++attempts > URL_POLL_MAX) {
-        logWarn(`dsh-relay: tunnel public-url discovery gave up after ${URL_POLL_MAX} attempts`);
-        return;
-      }
-      try {
-        const url = await adapter.pollPublicUrl({ adminPort, config, ...fetchImpl ? { fetchImpl } : {} });
-        if (stopped || !child) return;
-        if (url && url !== snap.publicUrl) {
-          emit({ publicUrl: url, detail: `\u5DF2\u83B7\u53D6\u516C\u7F51\u5730\u5740 ${url}` });
-          logInfo(`dsh-relay: tunnel public url ${url}`);
-          return;
-        }
-      } catch {
-      }
-      urlPollTimer = setTimeout(tick, URL_POLL_MS);
-      urlPollTimer.unref?.();
-    };
-    urlPollTimer = setTimeout(tick, URL_POLL_MS);
-    urlPollTimer.unref?.();
-  }
-  function handleExit(why) {
-    if (exiting) return;
-    exiting = true;
-    const c = child;
-    child = null;
-    stopUrlPoll();
-    if (killTimer) {
-      clearTimeout(killTimer);
-      killTimer = null;
-    }
-    if (stopped) {
-      emit({ phase: "idle", pid: null, detail: "" });
-      return;
-    }
-    if (nowImpl() - startedAt >= STABLE_RESET_MS) attempt = 0;
-    attempt += 1;
-    const delay = backoffMs2(attempt);
-    const nextAt = nowImpl() + delay;
-    const secs = Math.round(delay / 1e3);
-    emit({
-      phase: "backoff",
-      pid: null,
-      detail: `\u8FDB\u7A0B\u9000\u51FA\uFF08${why}\uFF09\uFF0C${secs}s \u540E\u7B2C ${attempt} \u6B21\u91CD\u542F | exited (${why}); restart #${attempt} in ${secs}s`,
-      attempts: attempt,
-      nextRetryAt: nextAt
-    });
-    logWarn(`dsh-relay: tunnel process exited (${why}); retry in ${delay}ms`);
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      void _start();
-    }, delay);
-    retryTimer.unref?.();
-  }
-  async function _start() {
-    if (stopped) return;
-    if (child) return;
-    exiting = false;
-    outBuf = "";
-    const dir = join4(home, "dsh-relay", "tunnel", cfg.tool);
-    try {
-      mkdirSync3(dir, { recursive: true });
-    } catch (err) {
-      stopped = true;
-      emit({ phase: "error", detail: `\u65E0\u6CD5\u521B\u5EFA\u96A7\u9053\u5DE5\u4F5C\u76EE\u5F55\uFF1A${err.message}` });
-      return;
-    }
-    const adminPort = adapter.wantsAdminPort ? await freePortImpl().catch(() => 0) : 0;
-    let plan;
-    try {
-      plan = adapter.launch({ config: cfg.config, bin, localPort, dir, adminPort });
-    } catch (err) {
-      stopped = true;
-      emit({ phase: "error", detail: err.message });
-      return;
-    }
-    for (const f of plan.files ?? []) {
-      try {
-        writeFileSync2(f.path, f.content, { mode: 384 });
-      } catch (err) {
-        stopped = true;
-        emit({ phase: "error", detail: `\u65E0\u6CD5\u5199\u5165\u914D\u7F6E\u6587\u4EF6 ${f.path}\uFF1A${err.message}` });
-        return;
-      }
-    }
-    if (typeof adapter.verify === "function") {
-      const v = await adapter.verify({ bin, files: plan.files, spawnImpl });
-      if (v?.note) logInfo(`dsh-relay: ${v.note}`);
-      if (v && v.ok === false) {
-        stopped = true;
-        emit({ phase: "error", detail: v.detail ?? "\u914D\u7F6E\u6821\u9A8C\u5931\u8D25 | config verification failed" });
-        return;
-      }
-    }
-    startedAt = nowImpl();
-    let p;
-    try {
-      p = spawnImpl(bin, plan.args, {
-        stdio: ["ignore", "pipe", "pipe"],
-        ...plan.env ? { env: { ...process.env, ...plan.env } } : {},
-        detached: process.platform !== "win32",
-        windowsHide: true
-      });
-    } catch (err) {
-      handleExit(`spawn: ${err.message}`);
-      return;
-    }
-    child = p;
-    emit({
-      phase: "running",
-      pid: p.pid,
-      publicUrl: adapter.derivePublicUrl?.(cfg.config) || snap.publicUrl || "",
-      detail: adapter.derivePublicUrl?.(cfg.config) ? `\u5DF2\u542F\u52A8 ${cfg.tool}` : "\u5DF2\u542F\u52A8\uFF0C\u7B49\u5F85\u516C\u7F51\u5730\u5740\u2026 | started, waiting for public url\u2026",
-      binPath: bin
-    });
-    logInfo(`dsh-relay: tunnel ${cfg.tool} started (pid ${p.pid})`);
-    if (!snap.publicUrl) startUrlPoll(adminPort, cfg.config);
-    p.stdout?.setEncoding?.("utf8");
-    p.stderr?.setEncoding?.("utf8");
-    p.stdout?.on("data", onOutput);
-    p.stderr?.on("data", onOutput);
-    p.on("exit", (code, signal) => handleExit(signal ? `signal ${signal}` : `code ${code}`));
-    p.on("error", (err) => handleExit(err.message));
-  }
-  return {
-    /**
-     * 启动（幂等：同配置且在跑则直接返回）。配置错误会抛出（含未找到二进制）。
-     * @param {{tool:string, binPath?:string, config?:object}} next
-     */
-    async start(next) {
-      const ad = getAdapter(next?.tool);
-      if (!ad) throw new Error(`\u672A\u77E5\u96A7\u9053\u5DE5\u5177 | unknown tunnel tool: ${next?.tool}`);
-      const resolvCfg = { ...next.config ?? {}, ...next.binPath ? { binPath: next.binPath } : {} };
-      const nextKey = JSON.stringify([next.tool, next.binPath ?? "", next.config ?? {}]);
-      if (!stopped && child && adapter === ad && nextKey === this._cfgKey) return this.snapshot();
-      this.stop();
-      stopped = false;
-      adapter = ad;
-      cfg = { tool: next.tool, config: next.config ?? {} };
-      this._cfgKey = nextKey;
-      attempt = 0;
-      logs.length = 0;
-      emit({ phase: "starting", tool: next.tool, detail: "\u5B9A\u4F4D\u7A0B\u5E8F\u5E76\u51C6\u5907\u914D\u7F6E\u2026 | resolving binary\u2026", publicUrl: "", attempts: 0, nextRetryAt: null, pid: null });
-      const rb = ad.resolveBin(resolvCfg);
-      if (!rb.bin) {
-        stopped = true;
-        emit({ phase: "error", detail: rb.reason, binPath: "" });
-        throw new Error(rb.reason);
-      }
-      bin = rb.bin;
-      emit({ binPath: bin });
-      await this._start();
-      return this.snapshot();
-    },
-    _start,
-    /** 停止并收割进程组。 */
-    stop() {
-      stopped = true;
-      stopUrlPoll();
-      if (retryTimer) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      const c = child;
-      child = null;
-      if (c) {
-        const pid = c.pid;
-        try {
-          killImpl(pid, "SIGTERM");
-        } catch {
-          try {
-            c.kill("SIGTERM");
-          } catch {
-          }
-        }
-        if (killTimer) clearTimeout(killTimer);
-        killTimer = setTimeout(() => {
-          killTimer = null;
-          try {
-            killImpl(pid, "SIGKILL");
-          } catch {
-            try {
-              c.kill("SIGKILL");
-            } catch {
-            }
-          }
-        }, killGraceMs);
-        killTimer.unref?.();
-      }
-      emit({ phase: "idle", pid: null, detail: "", publicUrl: "", attempts: 0, nextRetryAt: null });
-    },
-    dispose() {
-      this.stop();
-    },
-    /** 探测各工具在本机的可用性（设置页工具选择用）。 */
-    detect(currentConfig = {}) {
-      return listAdapters().map((a) => {
-        const binPath = a.id === currentConfig.tool ? String(currentConfig.binPath ?? "") : "";
-        let r;
-        try {
-          r = a.resolveBin({ ...currentConfig.config, binPath });
-        } catch {
-          r = { bin: null, reason: "detect failed" };
-        }
-        return {
-          id: a.id,
-          label: a.label,
-          available: Boolean(r.bin),
-          binPath: r.bin ?? "",
-          reason: r.bin ? "" : r.reason ?? "not found",
-          docs: a.docs
-        };
-      });
-    },
-    snapshot() {
-      return { ...snap, logs: [...snap.logs] };
-    },
-    get running() {
-      return !stopped && Boolean(child);
-    },
-    _cfgKey: ""
-  };
-}
-
 // src/service.mjs
 function qrDataUrl(text, { width = 220, margin = 1 } = {}) {
   return import_qrcode.default.toDataURL(text, { errorCorrectionLevel: "M", margin, width, type: "image/png" });
@@ -10843,14 +9994,7 @@ function createRelayService({
   getRelayFetch = null,
   saveRelayConfig = null,
   // async ({ url, token }) => void：准入批准/密钥轮换时持久化
-  // ---- 外接隧道模式 ----
-  getTunnelConfig = () => ({ tool: "frp", binPath: "", config: {} }),
-  getTunnelInletPort = () => 0,
-  // 0 = 用默认 3083
-  saveTunnelInletPort = null,
-  // (actualPort) => void：注入口被占漂移后持久化实际值
-  getAccessMode = () => "relay",
-  // 'relay' | 'tunnel' | 'lan'
+  getAccessMode = () => "lan",
   setAccessMode: setAccessMode2 = null,
   // (mode) => void：启动/停止时同步持久化
   pluginVersion = "",
@@ -10874,24 +10018,22 @@ function createRelayService({
   let proxy = null;
   let rebinding = false;
   let client = null;
-  let tunnel = null;
   let relayState = { phase: "idle", detail: "", attempts: 0, nextRetryAt: null, server: null };
-  let tunnelState = { phase: "idle", tool: "", detail: "", publicUrl: "", attempts: 0, nextRetryAt: null, pid: null, logs: [] };
   const qrCache = /* @__PURE__ */ new Map();
   let lanCache = null;
   const sessionKey = hooks.sessionKey ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  const homeDir2 = home ?? process.env.DSH_HOME ?? join5(homedir3(), ".dsh");
-  const autoMarkerPath = join5(homeDir2, "dsh-relay", "relay-auto.json");
+  const homeDir2 = home ?? process.env.DSH_HOME ?? join(homedir(), ".dsh");
+  const autoMarkerPath = join(homeDir2, "dsh-relay", "relay-auto.json");
   function persistAutoMarker() {
     try {
-      mkdirSync4(dirname(autoMarkerPath), { recursive: true });
-      writeFileSync3(autoMarkerPath, JSON.stringify({ at: Date.now() }), "utf8");
+      mkdirSync(dirname(autoMarkerPath), { recursive: true });
+      writeFileSync(autoMarkerPath, JSON.stringify({ at: Date.now() }), "utf8");
     } catch {
     }
   }
   function clearAutoMarker() {
     try {
-      rmSync2(autoMarkerPath, { force: true });
+      rmSync(autoMarkerPath, { force: true });
     } catch {
     }
   }
@@ -11005,7 +10147,7 @@ function createRelayService({
         }
         const serverUrl = enroll.serverUrl;
         enrollClear();
-        const approved = { phase: "approved", serverUrl, detail: "\u5DF2\u6279\u51C6\uFF0C\u6B63\u5728\u5EFA\u7ACB\u96A7\u9053\u2026" };
+        const approved = { phase: "approved", serverUrl, detail: "\u5DF2\u6279\u51C6\uFF0C\u6B63\u5728\u8FDE\u63A5\u4E2D\u7EE7\u2026" };
         enroll = approved;
         try {
           if (!saveRelayConfig) throw new Error("\u65E0\u6CD5\u4FDD\u5B58\u914D\u7F6E");
@@ -11034,7 +10176,7 @@ function createRelayService({
   }
   const api = {
     dshPort,
-    /** 启动本地代理（幂等）。端口被占自动 +1 重试；同时拉起稳定隧道注入口。 */
+    /** 启动本地代理（幂等）。端口被占自动 +1 重试。 */
     async startProxy() {
       if (proxy) return proxy;
       let lastErr = null;
@@ -11050,17 +10192,9 @@ function createRelayService({
               isProtected: (kind) => kind === "public" ? true : getLanAuthEnabled()
             },
             lanAccessEnabled: () => getLanEnabled(),
-            launchToken,
-            tunnelPort: getTunnelInletPort() || 3083
+            launchToken
           });
           if (p !== port) logInfo(`dsh-relay: port ${port} busy, proxy on ${p} | \u7AEF\u53E3\u88AB\u5360\uFF0C\u6539\u7528 ${p}`);
-          if (proxy.tunnelPort && proxy.tunnelPort !== (getTunnelInletPort() || 3083)) {
-            logInfo(`dsh-relay: tunnel inlet drifted to ${proxy.tunnelPort} | \u96A7\u9053\u6CE8\u5165\u53E3\u88AB\u5360\uFF0C\u6539\u7528 ${proxy.tunnelPort}`);
-            try {
-              saveTunnelInletPort?.(proxy.tunnelPort);
-            } catch {
-            }
-          }
           return proxy;
         } catch (err) {
           if (err?.code !== "EADDRINUSE") throw err;
@@ -11069,8 +10203,7 @@ function createRelayService({
       }
       throw lastErr ?? new Error("proxy start failed");
     },
-    // Rebind just the LAN listener. The control socket and the two dedicated
-    // loopback inlets are independent and must stay alive during a toggle.
+    // Rebinding the LAN listener must leave the relay inlet and control socket alive.
     async rebindLan(enabled) {
       const p = await this.startProxy();
       if (rebinding) throw new Error("LAN listener is changing");
@@ -11100,7 +10233,7 @@ function createRelayService({
         rebinding = false;
       }
     },
-    /** 开启中继（幂等）。中继与外接隧道互斥：开中继先停隧道。 */
+    /** 开启中继（幂等）。 */
     async startRelay() {
       const cfg = getRelayConfig();
       if (!cfg.url || !cfg.token) {
@@ -11111,7 +10244,6 @@ function createRelayService({
         this._markMode("relay");
         return publicUrlFromServer(cfg.url);
       }
-      this.stopTunnel({ keepMarker: true });
       client = new RelayClientCls({
         serverUrl: cfg.url,
         token: cfg.token,
@@ -11146,126 +10278,17 @@ function createRelayService({
       client?.stop();
       client = null;
       relayState = { phase: "idle", detail: "", attempts: 0, nextRetryAt: null, server: null };
-      const wasActiveMode = getAccessMode() === "relay";
       if (!keepMarker) {
-        if (wasActiveMode) {
-          clearAutoMarker();
-          this._markMode("lan");
-        } else if (!tunnel?.running) clearAutoMarker();
+        clearAutoMarker();
+        if (getAccessMode() === "relay") this._markMode("lan");
       }
     },
-    // ---------- 外接隧道（frp） ----------
     _markMode(mode) {
       try {
         setAccessMode2?.(mode);
       } catch (err) {
         logWarn(`dsh-relay: persist access mode failed: ${err?.message ?? err}`);
       }
-    },
-    /** 开启外接隧道（幂等）。与中继互斥：开隧道先停中继。 */
-    async startTunnel() {
-      const p = await this.startProxy();
-      if (!p.tunnelPort) throw new Error("\u96A7\u9053\u6CE8\u5165\u53E3\u672A\u542F\u52A8 | tunnel inlet not available");
-      const cfg = getTunnelConfig();
-      this.stopRelay({ keepMarker: true });
-      if (!tunnel) {
-        tunnel = createTunnelManager({
-          home: homeDir2,
-          localPort: p.tunnelPort,
-          log: { info: logInfo, warn: logWarn },
-          onChange: (snap) => {
-            tunnelState = snap;
-          },
-          ...hooks.tunnelHooks ? { hooks: hooks.tunnelHooks } : {}
-        });
-      }
-      await tunnel.start(cfg);
-      persistAutoMarker();
-      this._markMode("tunnel");
-      return tunnel.snapshot();
-    },
-    stopTunnel({ keepMarker = false } = {}) {
-      tunnel?.stop();
-      tunnelState = { phase: "idle", tool: "", detail: "", publicUrl: "", attempts: 0, nextRetryAt: null, pid: null, logs: [] };
-      const wasActiveMode = getAccessMode() === "tunnel";
-      if (!keepMarker) {
-        if (wasActiveMode) {
-          clearAutoMarker();
-          this._markMode("lan");
-        } else if (!client?.running) clearAutoMarker();
-      }
-    },
-    tunnelDetect() {
-      const cfg = getTunnelConfig();
-      if (!tunnel) {
-        tunnel = createTunnelManager({
-          home: homeDir2,
-          localPort: 0,
-          log: { info: () => {
-          }, warn: () => {
-          } },
-          onChange: (snap) => {
-            tunnelState = snap;
-          },
-          ...hooks.tunnelHooks ? { hooks: hooks.tunnelHooks } : {}
-        });
-      }
-      return tunnel.detect(cfg);
-    },
-    /**
-     * 启动前真实验证：配置合法性 → frpc verify → 真实登录 frps → proxy 就绪/端口发现。
-     * 隧道运行中不允许验证（探针会与正式通道抢同一 remotePort / proxy 名）。
-     */
-    async tunnelValidate() {
-      if (tunnel?.running) throw new Error("\u96A7\u9053\u8FD0\u884C\u4E2D\uFF0C\u8BF7\u5148\u505C\u6B62\u518D\u9A8C\u8BC1 | stop the tunnel before validating");
-      const p = await this.startProxy();
-      const cfg = getTunnelConfig();
-      const ad = getAdapter(cfg.tool);
-      if (!ad) throw new Error(`\u672A\u77E5\u96A7\u9053\u5DE5\u5177 | unknown tunnel tool: ${cfg.tool}`);
-      if (typeof ad.validate !== "function") throw new Error("\u8BE5\u96A7\u9053\u5DE5\u5177\u4E0D\u652F\u6301\u9A8C\u8BC1 | tool does not support live validation");
-      const rb = ad.resolveBin({ ...cfg.config, ...cfg.binPath ? { binPath: cfg.binPath } : {} });
-      if (!rb.bin) throw new Error(rb.reason);
-      const adminPort = await freeLoopbackPort().catch(() => 0);
-      const dir = join5(homeDir2, "dsh-relay", "tunnel-validate");
-      const r = await ad.validate({
-        bin: rb.bin,
-        config: cfg.config,
-        localPort: p.tunnelPort,
-        dir,
-        adminPort,
-        ...hooks.validateSpawn ? { spawnImpl: hooks.validateSpawn } : {},
-        ...hooks.fetchImpl ? { fetchImpl: hooks.fetchImpl } : {}
-      });
-      logInfo(`dsh-relay: tunnel validate ${r.ok ? "ok" : "FAILED"}${r.detail ? `: ${r.detail}` : ""}`);
-      return { ok: !!r.ok, detail: r.detail ?? "", url: r.url ?? "", logs: Array.isArray(r.logs) ? r.logs.slice(-8) : [], binPath: rb.bin };
-    },
-    /**
-     * 一键托管安装隧道二进制（frp：GitHub Releases 固定版本 → $DSH_HOME/dsh-relay/bin/）。
-     * 幂等：机器上已有可用的 frpc 时直接返回 installed:false。
-     * 装完后驻留校验：企业 EDR/杀软常对 frp 这类隧道二进制「首见即隔离」，
-     * 文件若在数秒内消失要明确告诉用户加白名单，而不是让用户对着玄学报错猜。
-     */
-    async installTunnelTool() {
-      const cfg = getTunnelConfig();
-      const ad = getAdapter(cfg.tool);
-      if (!ad) throw new Error(`\u672A\u77E5\u96A7\u9053\u5DE5\u5177 | unknown tunnel tool: ${cfg.tool}`);
-      const rb = ad.resolveBin({ ...cfg.config, ...cfg.binPath ? { binPath: cfg.binPath } : {} });
-      if (rb.bin) return { installed: false, binPath: rb.bin };
-      if (typeof ad.managedInstall !== "function") throw new Error(rb.reason);
-      logInfo("dsh-relay: tunnel tool missing, starting managed download\u2026");
-      const r = await ad.managedInstall({
-        home: homeDir2,
-        log: logInfo,
-        ...hooks.installHooks ? { hooks: hooks.installHooks } : {}
-      });
-      if (!r.already) {
-        await new Promise((res) => setTimeout(res, 2500));
-        if (!existsSync3(r.bin)) {
-          logWarn(`dsh-relay: installed binary vanished: ${r.bin}`);
-          throw new Error(`frpc \u521A\u88C5\u597D\u5C31\u88AB\u5220\u4E86\uFF08${r.bin}\uFF09\u2014\u2014\u51E0\u4E4E\u53EF\u4EE5\u80AF\u5B9A\u662F\u6740\u6BD2/\u4F01\u4E1A\u5B89\u5168\u8F6F\u4EF6\u9694\u79BB\u4E86\u5B83\u3002\u8BF7\u628A\u4E0A\u9762\u8FD9\u4E2A\u76EE\u5F55\u52A0\u5165\u767D\u540D\u5355/\u4FE1\u4EFB\u533A\uFF0C\u7136\u540E\u91CD\u65B0\u70B9\u300C\u4E00\u952E\u4E0B\u8F7D\u300D | the freshly installed frpc was removed right after install \u2014 almost certainly your antivirus; whitelist the folder and retry`);
-        }
-      }
-      return { installed: !r.already, binPath: r.bin };
     },
     /** 客户端主动申请接入服务端（准入审批流）。 */
     async enroll(serverUrl, code = "", options) {
@@ -11311,28 +10334,20 @@ function createRelayService({
         peers: Array.isArray(p?.peers) ? p.peers : []
       };
     },
-    /** 重启后自动恢复：按持久化的接入方式（mode）重新拉起；无标记则不动。 */
+    /** 只有明确选择中继并保留恢复标记时才自动连接。 */
     async restoreIfNeeded() {
+      if (getAccessMode() !== "relay") return false;
       try {
         readFileSync2(autoMarkerPath, "utf8");
       } catch {
         return false;
       }
-      const mode = getAccessMode();
       try {
-        if (mode === "tunnel") {
-          await this.startTunnel();
-          logInfo("dsh-relay: tunnel auto-restored | \u5DF2\u81EA\u52A8\u6062\u590D\u5916\u63A5\u96A7\u9053");
-          return true;
-        }
-        if (mode === "relay") {
-          const cfg = getRelayConfig();
-          if (!cfg.url || !cfg.token) return false;
-          await this.startRelay();
-          logInfo("dsh-relay: relay auto-restored | \u5DF2\u81EA\u52A8\u6062\u590D\u4E2D\u7EE7");
-          return true;
-        }
-        return false;
+        const cfg = getRelayConfig();
+        if (!cfg.url || !cfg.token) return false;
+        await this.startRelay();
+        logInfo("dsh-relay: relay auto-restored | \u5DF2\u81EA\u52A8\u6062\u590D\u4E2D\u7EE7");
+        return true;
       } catch (err) {
         logWarn(`dsh-relay: auto-restore failed | \u81EA\u52A8\u6062\u590D\u5931\u8D25: ${err?.message ?? err}`);
         return false;
@@ -11346,16 +10361,12 @@ function createRelayService({
       const rsrv = client?.server ?? null;
       const publicUrl = client?.running ? publicUrlFromServer(cfg.url) : "";
       const relayUrl2 = client?.running ? relayAccessUrl(publicUrl, rsrv) : "";
-      const tSnap = tunnel?.snapshot() ?? tunnelState;
-      const tunnelUrl = tSnap.publicUrl || "";
-      const tcfg = getTunnelConfig();
       const peers = this.peers();
       return {
         proxyRunning: true,
         proxyPort: p.port,
-        tunnelInletPort: p.tunnelPort ?? null,
         dshPort,
-        mode: getAccessMode(),
+        mode: getAccessMode() === "relay" ? "relay" : "lan",
         lanUrl,
         lanQr: await qrCached(lanUrl),
         lanCandidates: allLanCandidates(),
@@ -11367,11 +10378,6 @@ function createRelayService({
         relayQr: relayUrl2 ? await qrCached(relayUrl2) : null,
         relayState,
         relayConfig: { url: cfg.url, tokenSet: Boolean(cfg.token), customCa: Boolean(cfg.caFile) },
-        tunnelRunning: Boolean(tunnel?.running),
-        tunnelUrl: tunnelUrl || null,
-        tunnelQr: tunnelUrl ? await qrCached(tunnelUrl) : null,
-        tunnelState: tSnap,
-        tunnelConfig: { tool: tcfg.tool, binPath: tcfg.binPath, config: tcfg.config },
         enroll: this.enrollState(),
         // 在线机器清单（老服务端 → 空数组兜底；设置页选择器据此渲染）
         sessionDevices: this.sessionPeers()?.peers.map((peer) => peer.id) ?? null,
@@ -11381,7 +10387,6 @@ function createRelayService({
     },
     async dispose() {
       this.stopRelay({ keepMarker: true });
-      this.stopTunnel({ keepMarker: true });
       enrollClear();
       if (proxy) {
         const p = proxy;
@@ -11560,7 +10565,7 @@ function installRpc(ctx, { channel, handler, log = console }) {
 
 // src/permissions.mjs
 import { randomUUID } from "node:crypto";
-import { mkdirSync as mkdirSync5, readFileSync as readFileSync3, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 function createPreferences(file, url) {
   let state = { schema: 2, blocked: [], auto: false };
@@ -11584,12 +10589,12 @@ function createPreferences(file, url) {
   function save(next) {
     const tmp = file + "." + randomUUID();
     try {
-      mkdirSync5(dirname2(file), { recursive: true, mode: 448 });
-      writeFileSync4(tmp, JSON.stringify(next), { mode: 384, flag: "wx" });
-      renameSync2(tmp, file);
+      mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
+      writeFileSync2(tmp, JSON.stringify(next), { mode: 384, flag: "wx" });
+      renameSync(tmp, file);
       state = next;
     } finally {
-      rmSync3(tmp, { force: true });
+      rmSync2(tmp, { force: true });
     }
   }
   return {
@@ -12250,9 +11255,9 @@ function createSessionHost(ctx) {
 }
 
 // src/settings.mjs
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync5, mkdirSync as mkdirSync6, rmSync as rmSync4 } from "node:fs";
-import { join as join6, dirname as dirname3 } from "node:path";
-import { homedir as homedir4 } from "node:os";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync3, mkdirSync as mkdirSync3, rmSync as rmSync3 } from "node:fs";
+import { join as join2, dirname as dirname3 } from "node:path";
+import { homedir as homedir2 } from "node:os";
 
 // src/ip.mjs
 function isValidIpv4(value) {
@@ -12263,9 +11268,9 @@ function isValidIpv4(value) {
 }
 
 // src/settings.mjs
-var SETTINGS_REL = join6("dsh-relay", "settings.json");
+var SETTINGS_REL = join2("dsh-relay", "settings.json");
 function settingsPath() {
-  return join6(process.env.DSH_HOME ?? join6(homedir4(), ".dsh"), SETTINGS_REL);
+  return join2(process.env.DSH_HOME ?? join2(homedir2(), ".dsh"), SETTINGS_REL);
 }
 function read() {
   try {
@@ -12277,8 +11282,8 @@ function read() {
 }
 function write(s) {
   try {
-    mkdirSync6(dirname3(settingsPath()), { recursive: true });
-    writeFileSync5(settingsPath(), JSON.stringify(s, null, 2), { mode: 384 });
+    mkdirSync3(dirname3(settingsPath()), { recursive: true });
+    writeFileSync3(settingsPath(), JSON.stringify(s, null, 2), { mode: 384 });
   } catch {
   }
   return s;
@@ -12319,7 +11324,7 @@ function setPinCustom(which, on) {
   write(s);
   return !!on;
 }
-var relayEnabled = () => read().relayEnabled === true;
+var relayEnabled = () => accessMode() === "relay";
 function setRelayEnabled(on) {
   const s = read();
   s.relayEnabled = !!on;
@@ -12357,11 +11362,11 @@ function proxyPort() {
   const v = Number(read().proxyPort);
   return Number.isInteger(v) && v >= 1 && v <= 65535 ? v : 0;
 }
-var MODES = /* @__PURE__ */ new Set(["relay", "tunnel", "lan"]);
+var MODES = /* @__PURE__ */ new Set(["relay", "lan"]);
 function accessMode() {
   const s = read();
-  if (MODES.has(s.mode)) return s.mode;
-  return s.relayEnabled === true ? "relay" : "lan";
+  if (!Object.hasOwn(s, "mode")) return s.relayEnabled === true ? "relay" : "lan";
+  return s.mode === "relay" ? "relay" : "lan";
 }
 function setAccessMode(mode) {
   if (!MODES.has(mode)) throw new Error(`\u672A\u77E5\u63A5\u5165\u65B9\u5F0F | unknown access mode: ${mode}`);
@@ -12371,48 +11376,9 @@ function setAccessMode(mode) {
   write(s);
   return mode;
 }
-var TOOL2 = "frp";
-var FRP_FIELDS = /* @__PURE__ */ new Set(["serverAddr", "serverPort", "token", "remotePort", "tlsDisable", "useEncryption"]);
-function tunnelConfig() {
-  const t = read().tunnel;
-  const raw = t && typeof t === "object" ? t : {};
-  const cfgIn = raw.config && typeof raw.config === "object" ? raw.config : {};
-  const config = {};
-  for (const [k, v] of Object.entries(cfgIn)) {
-    if (FRP_FIELDS.has(k) && v !== null && v !== void 0 && v !== "") config[k] = v;
-  }
-  return { tool: TOOL2, binPath: typeof raw.binPath === "string" ? raw.binPath : "", config };
-}
-function setTunnelConfig({ binPath, config } = {}) {
-  const cur = tunnelConfig();
-  const s = read();
-  const next = {
-    tool: TOOL2,
-    binPath: binPath !== void 0 ? String(binPath ?? "").trim() : cur.binPath,
-    config: { ...cur.config, ...config && typeof config === "object" ? config : {} }
-  };
-  for (const [k, v] of Object.entries(next.config)) {
-    if (v === null || v === void 0 || v === "" || !FRP_FIELDS.has(k)) delete next.config[k];
-  }
-  s.tunnel = next;
-  write(s);
-  return next;
-}
-function tunnelInletPort() {
-  const v = Number(read().tunnelInletPort);
-  return Number.isInteger(v) && v >= 1 && v <= 65535 ? v : 0;
-}
-function setTunnelInletPort(value) {
-  const n = Number(value);
-  const s = read();
-  if (Number.isInteger(n) && n >= 1 && n <= 65535) s.tunnelInletPort = n;
-  else delete s.tunnelInletPort;
-  write(s);
-  return tunnelInletPort();
-}
 function resetSettings() {
   try {
-    rmSync4(settingsPath(), { force: true });
+    rmSync3(settingsPath(), { force: true });
     return true;
   } catch {
     return false;
@@ -12424,10 +11390,10 @@ var name = "dsh-relay";
 var inject = ["connection", "webServer"];
 var PIN_RE = /^[a-zA-Z0-9]{8}$/;
 function homeDir() {
-  return process.env.DSH_HOME ?? join7(homedir5(), ".dsh");
+  return process.env.DSH_HOME ?? join3(homedir3(), ".dsh");
 }
 function pinPath(kind) {
-  return join7(homeDir(), "dsh-relay", kind === "public" ? "token" : "token-lan");
+  return join3(homeDir(), "dsh-relay", kind === "public" ? "token" : "token-lan");
 }
 function readPin(kind) {
   try {
@@ -12439,8 +11405,8 @@ function readPin(kind) {
 }
 function writePin(kind, value) {
   try {
-    mkdirSync7(dirname4(pinPath(kind)), { recursive: true });
-    writeFileSync6(pinPath(kind), value, { mode: 384 });
+    mkdirSync4(dirname4(pinPath(kind)), { recursive: true });
+    writeFileSync4(pinPath(kind), value, { mode: 384 });
   } catch {
   }
   return value;
@@ -12513,12 +11479,6 @@ function apply(ctx, config = {}, internals = {}) {
       if (token !== void 0 && token !== "") setRelayToken(token, { redactNetwork });
       setRelayEnabled(true);
     },
-    // ---- 外接隧道 ----
-    getTunnelConfig: () => tunnelConfig(),
-    getTunnelInletPort: () => tunnelInletPort(),
-    saveTunnelInletPort: (p) => {
-      setTunnelInletPort(p);
-    },
     getAccessMode: () => accessMode(),
     setAccessMode: (mode) => {
       setAccessMode(mode);
@@ -12556,7 +11516,7 @@ function apply(ctx, config = {}, internals = {}) {
     log: logger
   });
   let sessionHost = null;
-  const preferences = createPreferences(join7(internals.home ?? homeDir(), "dsh-relay", "session-permissions.json"), relayUrl);
+  const preferences = createPreferences(join3(internals.home ?? homeDir(), "dsh-relay", "session-permissions.json"), relayUrl);
   if (nativeEnabled && typeof ctx.webServer?.registerUpgrade === "function") {
     ctx.inject?.(["connection:authentication"], (scope) => {
       const roster = () => service.sessionPeers();
@@ -12674,52 +11634,6 @@ function apply(ctx, config = {}, internals = {}) {
       case "relay.enroll.cancel":
         service.enrollCancel();
         return payload?.redacted === true ? ok(service.enrollState()) : await statusPayload();
-      // ---- 外接隧道 ----
-      case "tunnel.status":
-        return await statusPayload();
-      case "tunnel.detect":
-        return ok({ tools: service.tunnelDetect() });
-      case "tunnel.setConfig": {
-        try {
-          setTunnelConfig({
-            ...payload?.tool !== void 0 ? { tool: payload.tool } : {},
-            ...payload?.binPath !== void 0 ? { binPath: payload.binPath } : {},
-            ...payload?.config !== void 0 ? { config: payload.config } : {}
-          });
-        } catch (err) {
-          return fail3(err?.message ?? String(err));
-        }
-        return await statusPayload();
-      }
-      case "tunnel.validate": {
-        try {
-          return ok(await service.tunnelValidate());
-        } catch (err) {
-          return fail3(err?.message ?? String(err));
-        }
-      }
-      case "tunnel.installTool": {
-        try {
-          const r = await service.installTunnelTool();
-          return ok({ ...r, ...await service.status() });
-        } catch (err) {
-          return fail3(err?.message ?? String(err));
-        }
-      }
-      case "tunnel.start": {
-        if (payload?.confirm !== true) {
-          return fail3("\u5F00\u542F\u524D\u8BF7\u786E\u8BA4\u5B89\u5168\u63D0\u793A | please confirm the security notice first");
-        }
-        try {
-          await service.startTunnel();
-        } catch (err) {
-          return fail3(err?.message ?? String(err));
-        }
-        return await statusPayload();
-      }
-      case "tunnel.stop":
-        service.stopTunnel();
-        return await statusPayload();
       case "lan.setEnabled":
         await service.rebindLan(payload?.on === true);
         setLanEnabled(payload?.on === true);
@@ -12747,7 +11661,6 @@ function apply(ctx, config = {}, internals = {}) {
       case "relay.reset": {
         if (payload?.confirm !== true) return fail3("\u6062\u590D\u51FA\u5382\u9700\u8981\u786E\u8BA4 | reset requires confirmation");
         service.stopRelay();
-        service.stopTunnel();
         service.enrollCancel();
         preferences.reset();
         sessions.clear();
@@ -12768,7 +11681,7 @@ function apply(ctx, config = {}, internals = {}) {
   }
   const disposeRpc = installRpc(ctx, { channel: "/dsh-relay", handler, log: logger });
   void service.startProxy().then((p) => {
-    logger.info("dsh-relay: proxy ready on :%d (tunnel inlet :%s) | \u672C\u5730\u4EE3\u7406\u5DF2\u5C31\u7EEA", p.port, p.tunnelPort ?? "-");
+    logger.info("dsh-relay: proxy ready on :%d | \u672C\u5730\u4EE3\u7406\u5DF2\u5C31\u7EEA", p.port);
     return service.restoreIfNeeded();
   }).catch((err) => {
     logger.error("dsh-relay: proxy start failed | \u4EE3\u7406\u542F\u52A8\u5931\u8D25: %s", err?.message ?? err);

@@ -9,7 +9,7 @@ Use Node.js 22 or later. Run these commands on a trusted server. Put a valid cer
 准备 Node.js 22 或更高版本、OpenSSL 和匹配域名的可信证书。在受信任的服务器上以专用普通用户执行。首次部署先限制网络访问范围。
 
 ```sh
-git clone --branch v0.8.0 --depth 1 https://github.com/elfgzp/dsh-relay.git
+git clone --branch v0.8.1 --depth 1 https://github.com/elfgzp/dsh-relay.git
 cd dsh-relay/packages/server
 npm install --omit=dev --ignore-scripts --no-package-lock
 umask 077

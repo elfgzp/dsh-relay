@@ -24,8 +24,7 @@ import {
   lanEnabled, setLanEnabled, lanAuthEnabled, setLanAuthEnabled,
   lanIpOverride, setLanIpOverride, pinCustom, setPinCustom,
   relayEnabled, setRelayEnabled, relayUrl, setRelayUrl, relayToken, setRelayToken, relayCaFile, relayRedactNetwork,
-  accessMode, setAccessMode, tunnelConfig, setTunnelConfig,
-  tunnelInletPort, setTunnelInletPort,
+  accessMode, setAccessMode,
   resetSettings, proxyPort,
 } from './settings.mjs';
 
@@ -125,10 +124,6 @@ export function apply(ctx, config = {}, internals = {}) {
       if (token !== undefined && token !== '') setRelayToken(token, { redactNetwork });
       setRelayEnabled(true);
     },
-    // ---- 外接隧道 ----
-    getTunnelConfig: () => tunnelConfig(),
-    getTunnelInletPort: () => tunnelInletPort(),
-    saveTunnelInletPort: (p) => { setTunnelInletPort(p); },
     getAccessMode: () => accessMode(),
     setAccessMode: (mode) => { setAccessMode(mode); },
     pluginVersion,
@@ -282,59 +277,6 @@ export function apply(ctx, config = {}, internals = {}) {
         service.enrollCancel();
         return payload?.redacted === true ? ok(service.enrollState()) : await statusPayload();
 
-      // ---- 外接隧道 ----
-      case 'tunnel.status':
-        return await statusPayload();
-
-      case 'tunnel.detect':
-        return ok({ tools: service.tunnelDetect() });
-
-      case 'tunnel.setConfig': {
-        try {
-          setTunnelConfig({
-            ...(payload?.tool !== undefined ? { tool: payload.tool } : {}),
-            ...(payload?.binPath !== undefined ? { binPath: payload.binPath } : {}),
-            ...(payload?.config !== undefined ? { config: payload.config } : {}),
-          });
-        } catch (err) {
-          return fail(err?.message ?? String(err));
-        }
-        return await statusPayload();
-      }
-
-      case 'tunnel.validate': {
-        try {
-          return ok(await service.tunnelValidate());
-        } catch (err) {
-          return fail(err?.message ?? String(err));
-        }
-      }
-
-      case 'tunnel.installTool': {
-        try {
-          const r = await service.installTunnelTool();
-          return ok({ ...r, ...(await service.status()) });
-        } catch (err) {
-          return fail(err?.message ?? String(err));
-        }
-      }
-
-      case 'tunnel.start': {
-        if (payload?.confirm !== true) {
-          return fail('开启前请确认安全提示 | please confirm the security notice first');
-        }
-        try {
-          await service.startTunnel();
-        } catch (err) {
-          return fail(err?.message ?? String(err));
-        }
-        return await statusPayload();
-      }
-
-      case 'tunnel.stop':
-        service.stopTunnel();
-        return await statusPayload();
-
       case 'lan.setEnabled':
         await service.rebindLan(payload?.on === true);
         setLanEnabled(payload?.on === true);
@@ -358,7 +300,6 @@ export function apply(ctx, config = {}, internals = {}) {
       case 'relay.reset': {
         if (payload?.confirm !== true) return fail('恢复出厂需要确认 | reset requires confirmation');
         service.stopRelay();
-        service.stopTunnel();
         service.enrollCancel();
         preferences.reset();
         sessions.clear();
@@ -380,10 +321,10 @@ export function apply(ctx, config = {}, internals = {}) {
 
   const disposeRpc = installRpc(ctx, { channel: '/dsh-relay', handler, log: logger });
 
-  // 代理随插件启动；按持久化接入方式自动恢复（relay / tunnel / lan）
+  // 代理随插件启动，仅恢复此前明确启用的自建中继。
   void service.startProxy()
     .then((p) => {
-      logger.info('dsh-relay: proxy ready on :%d (tunnel inlet :%s) | 本地代理已就绪', p.port, p.tunnelPort ?? '-');
+      logger.info('dsh-relay: proxy ready on :%d | 本地代理已就绪', p.port);
       return service.restoreIfNeeded();
     })
     .catch((err) => {

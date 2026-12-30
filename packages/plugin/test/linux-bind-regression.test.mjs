@@ -48,7 +48,7 @@ describe('RC1 proxy upstream address', () => {
       hooks: {
         createProxy: async (opts) => {
           created.push(opts);
-          return { port: opts.port, tunnelPort: opts.tunnelPort, close: async () => {} };
+          return { port: opts.port, close: async () => {} };
         },
       },
     });
@@ -67,7 +67,7 @@ describe('RC1 proxy upstream address', () => {
       hooks: {
         createProxy: async (opts) => {
           created.push(opts);
-          return { port: opts.port, tunnelPort: opts.tunnelPort, close: async () => {} };
+          return { port: opts.port, close: async () => {} };
         },
       },
     });
@@ -207,7 +207,7 @@ describe('Relay management requires an authenticated owner when DSH provides pee
   ];
   const endpoints = [
     ...managed, ['relay.status', {}], ['relay.setConfig', {}], ['lan.setEnabled', {}],
-    ['relay.enroll', {}], ['relay.enroll.cancel', {}], ['relay.reset', {}], ['tunnel.start', {}],
+    ['relay.enroll', {}], ['relay.enroll.cancel', {}], ['relay.reset', {}],
   ];
   async function check(connection, peer, requests, expected) {
     const ctx = makeCtx({ connection });

@@ -25,7 +25,6 @@
   "keywords": [
     "dsh-relay",
     "relay",
-    "tunnel",
     "self-hosted",
     "nas"
   ],
@@ -34,5 +33,5 @@
     "url": "git+https://github.com/elfgzp/dsh-relay.git",
     "directory": "packages/server"
   },
-  "version": "0.8.0"
+  "version": "0.8.1"
 }

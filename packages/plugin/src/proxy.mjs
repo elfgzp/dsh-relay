@@ -1,4 +1,4 @@
-// dsh-relay 本地反向代理：手机/NAS 隧道进来的请求 → 改写成 loopback 权威 → DSH web
+// dsh-relay 本地反向代理：手机或自建中继发来的请求 → 改写成 loopback 权威 → DSH web
 //
 // DSH web 的浏览器信任栅栏只认 loopback（且官方禁 0.0.0.0 绑定）。本代理把入站
 // 请求的 Host/Origin/Referer/Sec-Fetch-Site 统一改写为 127.0.0.1:<dshPort>，
@@ -269,10 +269,6 @@ export function withLaunchToken(reqUrl, req, launchToken, tracker) {
  * @param {() => boolean} [opts.lanAccessEnabled]  局域网访问开关（默认开）
  * @param {() => string} [opts.launchToken] dsh web 启动 token（实时取）
  * @param {boolean} [opts.injectPolyfills] 是否注入 polyfill（默认 true）
- * @param {number} [opts.tunnelPort]     >=0 时额外监听 127.0.0.1:tunnelPort —— 稳定回环
- *                                       隧道注入口，供外接隧道（frp/cloudflared/任意 TCP
- *                                       转发）把公网流量注入本机；端口被占自动 +1。
- *                                       0 = 随机端口；null/缺省 = 不创建（老测试路径零行为变化）。
  */
 export function createRelayProxy({
   port = 3082,
@@ -282,15 +278,13 @@ export function createRelayProxy({
   lanAccessEnabled = () => true,
   launchToken = () => '',
   injectPolyfills = true,
-  tunnelPort = null,
-  log = () => {},
 } = {}) {
   const limiter = auth ? createRateLimiter() : null;
   const handshake = createHandshakeTracker();
 
   /**
    * 该请求归属哪种 PIN（'public'|'lan'|null=免密）。
-   * @param forcePublic 隧道入口（inlet）上恒为 true：经 NAS 隧道注入的流量源地址必为
+   * @param forcePublic 自建中继入口（inlet）上恒为 true：源地址必为
    *   127.0.0.1，若按 Host 判定，攻击者持有 relay token 后伪造 `Host: 127.0.0.1`
    *   即可冒充本机访问、绕过 PIN。所以入口上一律按公网强制密码，不信任任何 Host 声明。
    */
@@ -300,8 +294,7 @@ export function createRelayProxy({
     const cls = hostClass(host);
     if (cls === 'public') return 'public';
     if (cls === 'lan') return 'lan';
-    // loopback 来源 + loopback Host（本机直接访问）免密；relay 隧道注入的流量源是
-    // loopback 但 Host 是公网域名，已被上面 public 分支捕获。
+    // 仅本机直接访问免密。中继入口已由 forcePublic 分支处理。
     return null;
   }
 
@@ -577,7 +570,7 @@ export function createRelayProxy({
   server.on('upgrade', (req, socket, head) => handleUpgrade(req, socket, head, false));
   track(server);
 
-  // 隧道专用入口：仅监听回环，relay 客户端从这里注入；其上流量一律按公网强制 PIN
+  // 自建中继专用入口：仅监听回环，relay 客户端从这里注入；其上流量一律按公网强制 PIN
   const inlet = createServer((req, res) => {
     // 中继只按每条 TCP 连接的首个 HTTP 请求分流。复用旧连接时，让浏览器重连并将门户请求原样交还中继。
     const path = req.url?.split('?', 1)[0];
@@ -594,66 +587,24 @@ export function createRelayProxy({
   inlet.on('upgrade', (req, socket, head) => handleUpgrade(req, socket, head, true));
   track(inlet);
 
-  // 外接隧道注入口（可选）：固定回环端口，frp/cloudflared/任意 TCP 转发的转发目标。
-  // 与 relay inlet 同语义：流量一律按公网强制 PIN，不受 LAN 开关影响。
-  // 与随机 inlet 的区别：端口稳定且持久化（跨重启不变），跨进程的隧道客户端才能写死目标。
-  const tunnelInlet = typeof tunnelPort === 'number' && tunnelPort >= 0
-    ? createServer((req, res) => handleRequest(req, res, true))
-    : null;
-  if (tunnelInlet) {
-    tunnelInlet.on('upgrade', (req, socket, head) => handleUpgrade(req, socket, head, true));
-    track(tunnelInlet);
-  }
-
-  /** 监听，端口被占自动 +1 重试（最多 10 次），返回实际端口。 */
-  function listenWithFallback(srv, want, bindHost) {
-    return new Promise((resolvePort, rejectPort) => {
-      let retries = 10;
-      let current = want;
-      const onError = (err) => {
-        if (err?.code === 'EADDRINUSE' && retries > 0) { retries -= 1; current += 1; srv.listen(current, bindHost, onListening); return; }
-        srv.removeListener('error', onError);
-        rejectPort(err);
-      };
-      const onListening = () => {
-        srv.removeListener('error', onError);
-        resolvePort(srv.address()?.port ?? current);
-      };
-      srv.on('error', onError);
-      srv.listen(current, bindHost, onListening);
-    });
-  }
-
   const listeners = [server, inlet];
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     inlet.once('error', reject);
     server.listen(port, host, () => {
       inlet.listen(0, '127.0.0.1', () => {
-        const finish = (resolvedTunnelPort) => {
-          resolve({
-            server,
-            inlet,
-            tunnelInlet,
-            port: server.address().port,
-            inletPort: inlet.address().port,
-            tunnelPort: resolvedTunnelPort, // 未启用时为 null
-            close: () => new Promise((r) => {
-              for (const s of sockets) { try { s.destroy(); } catch { /* 忽略 */ } }
-              let n = listeners.length;
-              const done = () => { if (--n === 0) r(); };
-              for (const l of listeners) l.close(done);
-            }),
-          });
-        };
-        if (!tunnelInlet) return finish(null);
-        listenWithFallback(tunnelInlet, tunnelPort, '127.0.0.1')
-          .then((resolved) => {
-            tunnelInlet.on('error', (err) => log(`dsh-relay: tunnel inlet error: ${err?.message ?? err}`));
-            listeners.push(tunnelInlet);
-            finish(resolved);
-          })
-          .catch(reject);
+        resolve({
+          server,
+          inlet,
+          port: server.address().port,
+          inletPort: inlet.address().port,
+          close: () => new Promise((r) => {
+            for (const s of sockets) { try { s.destroy(); } catch { /* 忽略 */ } }
+            let n = listeners.length;
+            const done = () => { if (--n === 0) r(); };
+            for (const l of listeners) l.close(done);
+          }),
+        });
       });
     });
   });
