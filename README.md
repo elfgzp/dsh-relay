@@ -1,8 +1,8 @@
-# <img src="assets/relay.png" alt="" width="34"> DSH Relay · 多端会话
+# <img src="assets/relay.png" alt="" width="34"> DSH Relay
 
-**在一个 DeepSeek Harness 窗口里，继续另一台电脑上的对话。** 在笔记本上打开开发机的会话，旁边保留办公室电脑的草稿。切换设备时，模型、工作目录和工具都跟着会话走。
+**多端会话**让你在一个 DeepSeek Harness 窗口里继续另一台电脑上的对话。 在笔记本上打开开发机的会话，旁边保留办公室电脑的草稿。切换设备时，模型、工作目录和工具都跟着会话走。
 
-[快速开始](#快速开始) · [连接两台电脑](#连接两台电脑) · [自建中继](docs/deploy-nas.md) · [下载安装包](https://github.com/elfgzp/dsh-relay/releases/download/v0.8.0/dsh-relay-0.8.0.tgz) · [English](README.en.md)
+[快速开始](#快速开始) · [多机配对](#连接两台电脑) · [安装包](https://github.com/elfgzp/dsh-relay/releases/download/v0.8.0/dsh-relay-0.8.0.tgz) · [English](README.en.md)
 
 ![工作区里同时打开办公室电脑和云端开发机，右侧展示开发机的插件弹窗](docs/assets/workspace-sessions/native-dialog.png)
 
